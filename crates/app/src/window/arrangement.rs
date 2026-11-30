@@ -1,6 +1,5 @@
 //! The window's arrangement: panels, popups and drags of terminals and tab groups.
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{App, AppContext, Bounds, Context, Pixels, Point, Size, Window, point, px, size};
@@ -9,7 +8,7 @@ use taco_protocol::{
 };
 use taco_rules::{DropPoint, SlotLine, drop_for};
 
-use super::{Awaited, WindowView};
+use super::WindowView;
 use crate::look::{ROW_HEIGHT, STRIP_WIDTH, TITLE_BAR_HEIGHT};
 use crate::page::PageMove;
 use crate::panels::{PanelDrag, ResizeDrag, edge_near, size_for_pointer};
@@ -27,36 +26,40 @@ pub(super) struct ArrangementState {
     /// A panel being moved by its title, and the edge it would go to with the pointer where it is.
     pub(super) panel_target: Option<(Panel, Edge)>,
     pub(super) last_token: u64,
-    pub(super) awaiting: HashMap<u64, Awaited>,
+    pub(super) new_group: Option<NewGroupAsked>,
     /// Where the landing slot is and when it started opening there.
     pub(super) slot_opened: Option<(SlotLine, Instant)>,
     /// The slot as drawn this frame.
     pub(super) slot: Option<Slot>,
 }
 
+/// A tab group asked for, whose popup opens where the row's popup was once the reply names the group.
+pub(super) struct NewGroupAsked {
+    token: u64,
+    at: Point<Pixels>,
+}
+
 impl WindowView {
     pub(super) fn replied(&mut self, token: u64, reply: RequestReply, cx: &mut Context<Self>) {
-        let Some(awaited) = self.arrangement.awaiting.remove(&token) else {
+        let pending = &mut self.arrangement.new_group;
+        let answered = pending.take_if(|asked| asked.token == token);
+        let Some(asked) = answered else {
             return;
         };
-        match awaited {
-            Awaited::NewGroup { at } => {
-                let Some(tab_group) = reply.tab_group else {
-                    return;
-                };
-                // A popup opened since the request is the user's more recent choice.
-                if self.arrangement.popup.is_some() {
-                    return;
-                }
-                self.open_group_popup(tab_group, at, cx);
-            }
+        let Some(tab_group) = reply.tab_group else {
+            return;
+        };
+        // A popup opened since the request is the user's more recent choice.
+        if self.arrangement.popup.is_some() {
+            return;
         }
+        self.open_group_popup(tab_group, asked.at, cx);
     }
 
-    fn send_awaiting(&mut self, request: WorkspaceRequest, awaited: Awaited) {
+    fn ask_for_group(&mut self, request: WorkspaceRequest, at: Point<Pixels>) {
         self.arrangement.last_token += 1;
         let token = self.arrangement.last_token;
-        self.arrangement.awaiting.insert(token, awaited);
+        self.arrangement.new_group = Some(NewGroupAsked { token, at });
         self.port.send(request, Some(token));
     }
 
@@ -254,7 +257,7 @@ impl WindowView {
         let request = WorkspaceRequest::TabGroupCreated {
             terminal: terminal.clone(),
         };
-        self.send_awaiting(request, Awaited::NewGroup { at });
+        self.ask_for_group(request, at);
         self.close_popup(cx);
     }
 

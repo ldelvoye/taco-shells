@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::{
     Context, DragMoveEvent, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Point, Render, Size, Styled, Task, Window, div, px,
+    ParentElement, Pixels, Render, Size, Styled, Task, Window, div, px,
 };
 use taco_host::{ServicesOutput, ServicesPort, WindowOutput, WorkspacePort};
 use taco_protocol::{ActivityEvent, DrawnState, TabGroupId, TerminalId, WorkspaceRequest};
@@ -93,12 +93,6 @@ pub struct WindowView {
     shortcuts: ShortcutsState,
 }
 
-/// What the window does with a reply it asked for.
-enum Awaited {
-    /// Open the new group's popup where the row's popup was.
-    NewGroup { at: Point<Pixels> },
-}
-
 /// Where the keyboard goes on a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageKeyboard {
@@ -180,7 +174,7 @@ impl WindowView {
             resizing: None,
             panel_target: None,
             last_token: 0,
-            awaiting: HashMap::new(),
+            new_group: None,
             slot_opened: None,
             slot: None,
         };
