@@ -1,5 +1,4 @@
 //! Made-up states the window can be drawn from, each built only through the inputs the host sends the real workspace.
-//! No fixture draws a draft, merged or closed pull request pill yet; only "Open, seen" and a pull request with no pill.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -209,6 +208,8 @@ pub enum Fixture {
     SetupPluginDirs,
     /// The same with Agent Activity at its narrowest.
     SetupPluginDirsNarrow,
+    /// The quiet one whose working agent has shared a pull request in each state: open, draft, merged and closed.
+    PullRequests,
 }
 
 struct FixtureRow {
@@ -262,6 +263,7 @@ impl Fixture {
             "agentnolog" => Some(Self::AgentNoLog),
             "setupplugindirs" => Some(Self::SetupPluginDirs),
             "setupplugindirsnarrow" => Some(Self::SetupPluginDirsNarrow),
+            "pullrequests" => Some(Self::PullRequests),
             _ => None,
         }
     }
@@ -303,7 +305,9 @@ impl Fixture {
             Self::Switches => switches(drawn),
             Self::BrokenKeys => broken_keys(drawn),
             Self::Writable => switches(drawn),
-            Self::Activity | Self::ActivityNarrow | Self::Paged => quiet(drawn),
+            Self::Activity | Self::ActivityNarrow | Self::Paged | Self::PullRequests => {
+                quiet(drawn)
+            }
             Self::SetupOff => setup_on_shell(drawn, offer_kind()),
             Self::SetupTooOld => setup_on_shell(drawn, too_old_kind()),
             Self::SetupDone => done_beside_agent(drawn, None),
@@ -331,6 +335,7 @@ impl Fixture {
                 full_story(inputs, &working, 0);
             }
             Self::Paged => full_story(inputs, &working, PAGED_RETRIES),
+            Self::PullRequests => pull_requests_story(inputs, &working),
             Self::SetupOffAgent
             | Self::AgentNoLog
             | Self::SetupPluginDirs
@@ -841,6 +846,17 @@ fn full_story(inputs: &mut Inputs, log: &AgentLog, retries: usize) {
     let heads_up_from = addressed(ADDRESS);
     inputs.heard_mid_turn(log, 5, &heads_up_from, HEADS_UP);
     inputs.step(log, 3, "Bash", "git rebase --continue");
+}
+
+/// Four pull requests opened in one turn, then one merged and one closed, so Shared draws a pill in every state.
+fn pull_requests_story(inputs: &mut Inputs, log: &AgentLog) {
+    inputs.asked(log, 40, "Open the four fixes as pull requests.");
+    inputs.pull_request_seen(log, 34, "gh pr create --fill", 181, "created");
+    inputs.pull_request_seen(log, 33, "gh pr create --draft --fill", 182, "created");
+    inputs.pull_request_seen(log, 32, "gh pr create --fill", 183, "created");
+    inputs.pull_request_seen(log, 31, "gh pr create --fill", 184, "created");
+    inputs.pull_request_seen(log, 12, "gh pr merge 183 --rebase", 183, "merged");
+    inputs.pull_request_seen(log, 6, "gh pr close 184", 184, "closed");
 }
 
 fn checkout_file(relative: &str) -> String {
