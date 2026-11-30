@@ -106,7 +106,7 @@ The window keeps its view state in `window/`, one file per part, each holding th
 A part asks for the keyboard only through those flags. Routing (`key_down`, `show_terminals`) and drawing (`layout.rs`, `render`) read several parts by nature.
 
 Small parts drawn in several places have one copy each:
-- `parts.rs`: element ids, the bordered button, the close button and the problem card.
+- `parts.rs`: element ids, the bordered button, the close button, the "‹ Terminal" back button and the problem card.
 - `page_parts.rs`: the pages' frame, header, groups, foot and key chips.
 - `page.rs`: the stack of pages and how each move changes it.
 - `settings_page/controls.rs`: the segmented choice, the switch and the stepper.
