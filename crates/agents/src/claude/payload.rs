@@ -33,6 +33,7 @@ const COMMON_KEYS: [&str; 6] = [
 const TOOL_INPUT_POINTER: &str = "/tool_input/";
 const POST_TOOL_KEYS: [&str; 3] = ["tool_name", "tool_use_id", "scratchpad_dir"];
 const ACTIVITY_INPUT_KEYS: [&str; 5] = ["text", "kind", "title", "target", "body"];
+const SUBAGENT_INPUT_KEYS: [&str; 3] = ["description", "prompt", "subagent_type"];
 
 const fn largest(limits: &[usize]) -> usize {
     let mut longest = 0;
@@ -86,6 +87,13 @@ fn keep_pre_tool(payload: &Value, kept: &mut Map<String, Value>) {
     let Some(tool_name) = text_field(payload, "tool_name") else {
         return;
     };
+    if SUBAGENT_TOOLS.contains(&tool_name.as_str()) {
+        copy_keys(Some(payload), &["tool_use_id"], kept);
+        let mut input = Map::new();
+        copy_keys(payload.get("tool_input"), &SUBAGENT_INPUT_KEYS, &mut input);
+        attach(kept, "tool_input", input);
+        return;
+    }
     if tool_name != "AskUserQuestion" {
         return;
     }
@@ -130,7 +138,8 @@ fn keep_post_tool(payload: &Value, kept: &mut Map<String, Value>) {
             }
             "Bash" => copy_keys(tool_response, &["gitOperation"], &mut response),
             name if SUBAGENT_TOOLS.contains(&name) => {
-                copy_keys(tool_response, &["agentId"], &mut response);
+                copy_keys(tool_input, &SUBAGENT_INPUT_KEYS, &mut input);
+                copy_keys(tool_response, &["agentId", "status"], &mut response);
             }
             "Write" => copy_keys(tool_response, &["type", "filePath"], &mut response),
             "Artifact" => {
@@ -179,6 +188,14 @@ pub fn reduced_payload(payload: &Value) -> Value {
             "UserPromptSubmit" => copy_keys(Some(payload), &["prompt"], &mut kept),
             "Notification" => {
                 copy_keys(Some(payload), &["notification_type", "message"], &mut kept);
+            }
+            "SubagentStart" => copy_keys(Some(payload), &["agent_type"], &mut kept),
+            "SubagentStop" => {
+                copy_keys(
+                    Some(payload),
+                    &["agent_type", "last_assistant_message"],
+                    &mut kept,
+                );
             }
             "PreToolUse" => keep_pre_tool(payload, &mut kept),
             "PostToolUse" => keep_post_tool(payload, &mut kept),
@@ -275,10 +292,54 @@ mod tests {
         let launched = reduced_payload(&json!({
             "hook_event_name": "PostToolUse",
             "tool_name": "Agent",
-            "tool_input": {"description": "Probe", "prompt": "long"},
+            "tool_input": {"description": "Probe", "prompt": "long", "model": "opus"},
             "tool_response": {"status": "async_launched", "agentId": "ad07", "description": "Probe"},
         }));
-        assert_eq!(launched["tool_response"], json!({"agentId": "ad07"}));
+        assert_eq!(
+            launched["tool_response"],
+            json!({"agentId": "ad07", "status": "async_launched"})
+        );
+        assert_eq!(
+            launched["tool_input"],
+            json!({"description": "Probe", "prompt": "long"})
+        );
+
+        let called = reduced_payload(&json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "tool_use_id": "toolu_1",
+            "agent_id": "caller-1",
+            "tool_input": {
+                "description": "Probe",
+                "prompt": "long",
+                "subagent_type": "Explore",
+                "model": "opus",
+            },
+        }));
+        assert_eq!(called["tool_use_id"], "toolu_1");
+        assert_eq!(called["agent_id"], "caller-1");
+        assert_eq!(
+            called["tool_input"],
+            json!({"description": "Probe", "prompt": "long", "subagent_type": "Explore"})
+        );
+
+        let stopped = reduced_payload(&json!({
+            "hook_event_name": "SubagentStop",
+            "session_id": "s1",
+            "agent_id": "ad07",
+            "agent_type": "general-purpose",
+            "last_assistant_message": "the report",
+            "agent_transcript_path": "/x.jsonl",
+            "background_tasks": [],
+        }));
+        let expected_stop = json!({
+            "hook_event_name": "SubagentStop",
+            "session_id": "s1",
+            "agent_id": "ad07",
+            "agent_type": "general-purpose",
+            "last_assistant_message": "the report",
+        });
+        assert_eq!(stopped, expected_stop);
 
         let note = reduced_payload(&json!({
             "hook_event_name": "PostToolUse",

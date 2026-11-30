@@ -17,6 +17,7 @@ const STATE_WITH_DETAIL: &str =
 const STATE_WITHOUT_DETAIL: &str =
     r#"{"pids":[42,7],"harness":"claude","sessionId":"s1","event":"UserPromptSubmit"}"#;
 const HOOK: &str = r#"{"pids":[42,7],"harness":"claude","payload":{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash"}}"#;
+const SUBAGENT_START: &str = r#"{"pids":[42,7],"harness":"claude","payload":{"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"a1","agent_type":"general-purpose"}}"#;
 const CONTEXT_QUESTION: &str = r#"{"pids":[42,7],"harness":"claude","payload":{"hook_event_name":"SessionStart","session_id":"s1","cwd":"/work","source":"resume"}}"#;
 const STOP_QUESTION: &str =
     r#"{"pids":[42,7],"harness":"claude","payload":{"hook_event_name":"Stop","session_id":"s1"}}"#;
@@ -126,6 +127,26 @@ fn the_wire_bodies_and_answers_are_pinned() {
     let without_detail = as_value(STATE_WITHOUT_DETAIL);
     assert_eq!(built_post(prompt_payload, SESSION_STATE), without_detail);
     assert_eq!(built_post(tool_payload, AGENT_HOOK), as_value(HOOK));
+    let subagent_start_payload = json!({
+        "hook_event_name": "SubagentStart",
+        "session_id": "s1",
+        "agent_id": "a1",
+        "agent_type": "general-purpose",
+        "transcript_path": "/dropped",
+    });
+    assert_eq!(
+        built_post(subagent_start_payload, AGENT_HOOK),
+        as_value(SUBAGENT_START)
+    );
+    round_trips!(
+        AgentHookBody<Value>,
+        SUBAGENT_START,
+        AgentHookBody {
+            pids: PIDS.to_vec(),
+            harness: claude(),
+            payload: json!({"hook_event_name": "SubagentStart", "session_id": "s1", "agent_id": "a1", "agent_type": "general-purpose"}),
+        }
+    );
     assert_eq!(
         built_question(start_payload, CONTEXT),
         as_value(CONTEXT_QUESTION)

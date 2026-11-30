@@ -16,6 +16,8 @@ const USER_PROMPT_SUBMIT_EVENT: &str = "UserPromptSubmit";
 const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
 const POST_TOOL_USE_EVENT: &str = "PostToolUse";
 const POST_TOOL_USE_FAILURE_EVENT: &str = "PostToolUseFailure";
+const SUBAGENT_START_EVENT: &str = "SubagentStart";
+const SUBAGENT_STOP_EVENT: &str = "SubagentStop";
 const NOTIFICATION_EVENT: &str = "Notification";
 const STOP_EVENT: &str = "Stop";
 const STOP_FAILURE_EVENT: &str = "StopFailure";
@@ -26,6 +28,11 @@ const STATE_EVENTS: [&str; 6] = [
     NOTIFICATION_EVENT,
     STOP_EVENT,
     STOP_FAILURE_EVENT,
+];
+const HOOK_ONLY_EVENTS: [&str; 3] = [
+    POST_TOOL_USE_FAILURE_EVENT,
+    SUBAGENT_START_EVENT,
+    SUBAGENT_STOP_EVENT,
 ];
 
 #[derive(Debug, PartialEq)]
@@ -123,7 +130,7 @@ pub fn posts_for(payload: &Value, pids: &[u32]) -> Vec<Request> {
     let state_post = event_post(payload, &event, &session_id, pids);
     match state_post {
         Some(post) => posts.push(post),
-        None if event == POST_TOOL_USE_FAILURE_EVENT => {}
+        None if HOOK_ONLY_EVENTS.contains(&event.as_str()) => {}
         None => return posts,
     }
 
@@ -284,12 +291,17 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_tool_posts_only_the_hook_route() {
+    fn events_with_no_row_state_post_only_the_hook_route() {
         let failed = run(
             r#"{"hook_event_name":"PostToolUseFailure","session_id":"s1","tool_name":"Bash","error":"boom"}"#,
         );
         assert_eq!(routes(&failed), [AGENT_HOOK]);
         assert_eq!(failed[0].1["payload"]["error"], "boom");
+
+        let stopped = run(
+            r#"{"hook_event_name":"SubagentStop","session_id":"s1","agent_id":"a1","agent_type":"general-purpose"}"#,
+        );
+        assert_eq!(routes(&stopped), [AGENT_HOOK]);
     }
 
     #[test]
