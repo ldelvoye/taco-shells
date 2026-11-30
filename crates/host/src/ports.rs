@@ -2,7 +2,7 @@
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use taco_protocol::{
-    ActivityEvent, ActivityRequest, DrawnState, HarnessId, RequestReply, WorkspaceRequest,
+    ActivityEvent, ActivityRequest, AgentMap, DrawnState, HarnessId, RequestReply, WorkspaceRequest,
 };
 use taco_services::{AgentMenuAction, AgentSetupView};
 use taco_settings::{CommandId, Config, KeymapChange, SettingChange};
@@ -57,5 +57,6 @@ pub enum WindowOutput {
     State(DrawnState),
     Replied { token: u64, reply: RequestReply },
     Activity(ActivityEvent),
+    AgentMap(AgentMap),
     Services(ServicesOutput),
 }

@@ -1,6 +1,7 @@
 //! Every message that crosses between the window, the workspace and the runtime, and the variables every shell is given.
 
 mod activity;
+mod agent_map;
 mod arrangement;
 mod colors;
 mod environment;
@@ -13,6 +14,7 @@ mod terminal;
 mod workspace;
 
 pub use activity::*;
+pub use agent_map::*;
 pub use arrangement::*;
 pub use colors::*;
 pub use environment::*;

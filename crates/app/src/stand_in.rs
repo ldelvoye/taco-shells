@@ -32,6 +32,7 @@ struct Memory {
     save: Option<String>,
     logs: BTreeMap<TerminalId, Vec<String>>,
     states: BTreeMap<TerminalId, String>,
+    agent_map: Option<String>,
 }
 
 pub struct StandIn {
@@ -95,6 +96,15 @@ impl Storage for Memory {
             }
         }
         terminals
+    }
+
+    fn read_agent_map(&self) -> Option<String> {
+        self.agent_map.clone()
+    }
+
+    fn write_agent_map(&mut self, text: &str) -> bool {
+        self.agent_map = Some(text.to_string());
+        true
     }
 }
 
@@ -256,6 +266,7 @@ pub(crate) fn delivered(
         match output {
             Outbound::State(state) => outputs.push(WindowOutput::State(state)),
             Outbound::Activity(event) => outputs.push(WindowOutput::Activity(event)),
+            Outbound::AgentMap(map) => outputs.push(WindowOutput::AgentMap(map)),
             Outbound::Runtime(RuntimeCommand::Open(start)) => {
                 let started = started_where_asked(start);
                 reports.push(started);

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use gpui::{AppContext, Context, FocusHandle};
 use taco_protocol::{
-    ActivityRequest, DrawnState, HarnessId, SharedTarget, SharedThing, TerminalId,
+    ActivityRequest, AgentMap, DrawnState, HarnessId, SharedTarget, SharedThing, TerminalId,
 };
 use taco_rules::selected_terminal;
 use taco_services::AgentMenuAction;
@@ -17,6 +17,7 @@ use crate::shared_view::{Content, OpenedThing, file_content};
 /// Agent Activity's log, what is unfolded in it, and the shared thing opened in the middle.
 pub(super) struct ActivityState {
     pub(super) log: ActivityLog,
+    pub(super) map: AgentMap,
     /// The stretch numbers whose steps are shown.
     pub(super) folds_open: HashSet<u64>,
     /// The `seq` of each long text in the log shown whole.

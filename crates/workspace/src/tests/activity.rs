@@ -1,7 +1,7 @@
 use taco_agents::{NOTE_TOOL, activity_tool_prefix};
 use taco_protocol::{
-    ActivityEvent, ActivityKind, ActivityRequest, Author, HarnessId, HookCall, SharedTarget,
-    WorkspaceRequest,
+    ActivityEvent, ActivityKind, ActivityRequest, AgentMap, Author, HarnessId, HookCall,
+    SharedTarget, WorkspaceRequest,
 };
 
 use super::*;
@@ -455,4 +455,83 @@ fn a_log_whose_terminal_is_gone_at_launch_is_removed_once_the_restore_has_succee
     });
     fresh.start(0);
     assert!(disk.activity_terminals().is_empty());
+}
+
+fn agent_hook(
+    workspace: &mut Workspace,
+    terminal: &str,
+    event: &str,
+    payload: serde_json::Value,
+) -> Vec<Outbound> {
+    let call = HookCall::AgentHook {
+        harness: claude(),
+        session_id: SESSION.into(),
+        event: event.into(),
+        payload: payload.to_string(),
+    };
+    hook(workspace, terminal, call, 0)
+}
+
+fn last_agent_map(out: &[Outbound]) -> AgentMap {
+    let maps = out.iter().filter_map(|outbound| match outbound {
+        Outbound::AgentMap(map) => Some(map.clone()),
+        _ => None,
+    });
+    let sent: Vec<AgentMap> = maps.collect();
+    assert!(sent.len() <= 1, "at most one map for one input");
+    sent.into_iter().next().expect("a map was sent")
+}
+
+#[test]
+fn a_subagents_hooks_reach_the_window_and_the_saved_map() {
+    let disk = Disk::default();
+    let (mut workspace, _) = launched(&disk);
+    let call = serde_json::json!({
+        "tool_name": "Agent",
+        "tool_use_id": "toolu_1",
+        "tool_input": { "description": "probe", "prompt": "look around" },
+    });
+    agent_hook(&mut workspace, "t1", "PreToolUse", call);
+    let start = serde_json::json!({ "agent_id": "a1", "agent_type": "general-purpose" });
+    let out = agent_hook(&mut workspace, "t1", "SubagentStart", start);
+
+    let sent = last_agent_map(&out);
+    let subagent = &sent.agents[0].subagents[0];
+    assert_eq!(subagent.description.as_deref(), Some("probe"));
+    assert!(subagent.running);
+    assert!(disk.read_agent_map().is_some());
+
+    let saved_before = disk.read_agent_map();
+    let step = serde_json::json!({
+        "tool_name": "Bash",
+        "tool_input": { "command": "ls" },
+        "agent_id": "a1",
+    });
+    let stepped_out = agent_hook(&mut workspace, "t1", "PostToolUse", step);
+    assert_eq!(last_agent_map(&stepped_out).agents[0].subagents[0].steps, 1);
+    assert_eq!(disk.read_agent_map(), saved_before);
+
+    agent_starts(&mut workspace, "t1");
+    let replaced = session_starts(&mut workspace, "t1", "another-session");
+    assert!(!last_agent_map(&replaced).agents[0].subagents[0].running);
+
+    workspace.flush(1_000);
+    let (mut quitting, _) = launched(&disk);
+    quitting.freeze();
+    let quit_out = exited(&mut quitting, "t1");
+    assert!(
+        !quit_out
+            .iter()
+            .any(|out| matches!(out, Outbound::AgentMap(_)))
+    );
+    let kept = disk.read_agent_map().expect("the saved map stays");
+    assert!(kept.contains("\"id\":\"a1\""));
+
+    let mut relaunched = Workspace::new(options_on(&disk, 0));
+    let relaunch_out = relaunched.start(0);
+    let restored = last_agent_map(&relaunch_out);
+    assert!(!restored.agents[0].subagents[0].running);
+
+    let closed = exited(&mut relaunched, "t1");
+    assert!(last_agent_map(&closed).agents.is_empty());
 }

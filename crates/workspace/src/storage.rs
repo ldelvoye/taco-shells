@@ -9,6 +9,8 @@ use crate::save::{SAVE_VERSION, read_saved, version_of};
 
 const SAVE_FILE: &str = "workspace.json";
 const TEMPORARY_FILE: &str = "workspace.json.tmp";
+const AGENT_MAP_FILE: &str = "agent-map.json";
+const AGENT_MAP_TEMPORARY_FILE: &str = "agent-map.json.tmp";
 /// Where a save this build cannot read, such as one from a newer build, is kept when it is replaced.
 pub const UNREADABLE_COPY_FILE: &str = "workspace.unreadable.json";
 /// The folder of the config directory that holds one Agent Activity log per terminal.
@@ -43,6 +45,10 @@ pub trait Storage: Send {
     fn delete_state(&mut self, terminal: &TerminalId);
     /// Every terminal that has a log or a state file.
     fn activity_terminals(&self) -> Vec<TerminalId>;
+    /// The agent map file's text, or none when there is none to read.
+    fn read_agent_map(&self) -> Option<String>;
+    /// Replaces the agent map file, and says whether it did.
+    fn write_agent_map(&mut self, text: &str) -> bool;
 }
 
 /// Storage in the app's config directory.
@@ -266,6 +272,17 @@ impl Storage for FileStorage {
             }
         }
         terminals.into_iter().collect()
+    }
+
+    fn read_agent_map(&self) -> Option<String> {
+        let path = self.directory.join(AGENT_MAP_FILE);
+        fs::read_to_string(path).ok()
+    }
+
+    fn write_agent_map(&mut self, text: &str) -> bool {
+        let path = self.directory.join(AGENT_MAP_FILE);
+        let temporary = self.directory.join(AGENT_MAP_TEMPORARY_FILE);
+        replace_privately(&path, &temporary, text)
     }
 }
 

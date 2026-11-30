@@ -202,6 +202,7 @@ fn deliver(
                 WindowOutput::State(state)
             }
             Outbound::Activity(event) => WindowOutput::Activity(event),
+            Outbound::AgentMap(map) => WindowOutput::AgentMap(map),
         };
         // a send fails only once the window is gone
         let _ = window.unbounded_send(shown);
@@ -379,6 +380,12 @@ mod tests {
         fn write_save(&mut self, _text: &str) -> bool {
             true
         }
+        fn read_agent_map(&self) -> Option<String> {
+            None
+        }
+        fn write_agent_map(&mut self, _text: &str) -> bool {
+            true
+        }
         fn read_log(&self, _terminal: &TerminalId) -> Vec<String> {
             Vec::new()
         }
@@ -536,6 +543,12 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             panic!("a fault in the workspace, on purpose");
         }
+        fn read_agent_map(&self) -> Option<String> {
+            None
+        }
+        fn write_agent_map(&mut self, _text: &str) -> bool {
+            true
+        }
         fn read_log(&self, _terminal: &TerminalId) -> Vec<String> {
             Vec::new()
         }
@@ -578,8 +591,10 @@ mod tests {
         host.freeze_and_flush();
 
         let mut states = Vec::new();
-        while let Ok(WindowOutput::State(state)) = shown.try_recv() {
-            states.push(state);
+        while let Ok(output) = shown.try_recv() {
+            if let WindowOutput::State(state) = output {
+                states.push(state);
+            }
         }
         let (stopped, before) = states.split_last().unwrap();
         assert_eq!(stopped.problem.as_deref(), Some(super::WORKSPACE_STOPPED));

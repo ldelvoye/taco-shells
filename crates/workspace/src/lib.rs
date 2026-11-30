@@ -1,6 +1,7 @@
 //! The terminals' arrangement, their agents, their save, and Agent Activity.
 
 mod activity;
+mod agent_map;
 mod asking;
 mod board;
 mod log;
