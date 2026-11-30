@@ -13,7 +13,7 @@ use gpui::{
 use taco_protocol::{SharedTarget, SharedThing, TerminalId};
 
 use crate::look::{FONT_FAMILY, Look, SMALL_TEXT_SIZE, TEXT_SIZE, TITLE_BAR_HEIGHT};
-use crate::parts::bordered_button;
+use crate::parts::{back_button, bordered_button};
 use crate::window::WindowView;
 
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
@@ -29,7 +29,6 @@ const HEADER_GAP: f32 = 8.;
 const SCROLL_ID: &str = "shared-view-scroll";
 const BACK_ID: &str = "shared-view-back";
 const REVEAL_ID: &str = "shared-view-reveal";
-const BACK_LABEL: &str = "‹ Terminal";
 const REVEAL_LABEL: &str = "Show in Finder";
 const LOADING: &str = "Loading…";
 const NOT_HTTPS: &str = "Only https links open from here.";
@@ -230,18 +229,8 @@ pub fn shared_view(opened: &OpenedThing, look: &Look, cx: &mut Context<WindowVie
 }
 
 fn header(thing: &SharedThing, look: &Look, cx: &mut Context<WindowView>) -> Div {
-    let veil = look.strong_veil;
-    let back = div()
-        .id(BACK_ID)
-        .flex_none()
-        .px(px(7.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_color(look.secondary_text)
-        .hover(move |style| style.bg(veil))
-        .child(BACK_LABEL)
-        .on_click(cx.listener(|view, _, _, cx| view.close_opened(cx)));
+    let back =
+        back_button(BACK_ID, look).on_click(cx.listener(|view, _, _, cx| view.close_opened(cx)));
     let kind = div()
         .flex_none()
         .text_size(px(SMALL_TEXT_SIZE))
