@@ -68,3 +68,17 @@ pub enum TerminalEvent {
         id: TerminalId,
     },
 }
+
+impl TerminalEvent {
+    pub fn id(&self) -> &TerminalId {
+        match self {
+            TerminalEvent::Attached { id, .. }
+            | TerminalEvent::History { id, .. }
+            | TerminalEvent::Output { id, .. }
+            | TerminalEvent::Resized { id, .. }
+            | TerminalEvent::Cleared { id }
+            | TerminalEvent::CursorDefaults { id, .. }
+            | TerminalEvent::End { id } => id,
+        }
+    }
+}

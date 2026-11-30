@@ -129,7 +129,7 @@ impl Views {
 
     /// True when the window should draw again: the terminal on screen changed, or a view ended or started over.
     pub fn receive(&mut self, event: TerminalEvent) -> bool {
-        let id = event_terminal(&event).clone();
+        let id = event.id().clone();
         // One attach per terminal is ever outstanding: an `Attached` answers it, and after `End` none will come.
         let settles_attach = matches!(
             event,
@@ -305,18 +305,6 @@ impl Views {
         if had_view && self.open.contains(id) {
             self.outbox.push(TerminalRequest::Detach { id: id.clone() });
         }
-    }
-}
-
-fn event_terminal(event: &TerminalEvent) -> &TerminalId {
-    match event {
-        TerminalEvent::Attached { id, .. } => id,
-        TerminalEvent::History { id, .. } => id,
-        TerminalEvent::Output { id, .. } => id,
-        TerminalEvent::Resized { id, .. } => id,
-        TerminalEvent::Cleared { id } => id,
-        TerminalEvent::CursorDefaults { id, .. } => id,
-        TerminalEvent::End { id } => id,
     }
 }
 

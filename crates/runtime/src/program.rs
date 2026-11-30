@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Instant;
 
-use taco_protocol::{RuntimeCommand, RuntimeReport, TerminalEvent, TerminalId, TerminalRequest};
+use taco_protocol::{RuntimeCommand, RuntimeReport, TerminalEvent, TerminalRequest};
 
 use crate::budget::Budgets;
 use crate::core::{Core, Effect, Input};
@@ -172,7 +172,7 @@ fn spawn_event_writer(
                     if let Err(error) = written
                         && error.kind() == ErrorKind::InvalidInput
                     {
-                        let id = terminal_of(&event);
+                        let id = event.id();
                         eprintln!("an event for {} was not sent: {error}", id.0);
                     }
                     // Bytes sent to a view return to their shell's budget even when unwritten, so a gone window cannot stall a shell.
@@ -203,18 +203,6 @@ fn merge_output(batch: Vec<TerminalEvent>) -> Vec<TerminalEvent> {
         merged.push(event);
     }
     merged
-}
-
-fn terminal_of(event: &TerminalEvent) -> &TerminalId {
-    match event {
-        TerminalEvent::Attached { id, .. }
-        | TerminalEvent::History { id, .. }
-        | TerminalEvent::Output { id, .. }
-        | TerminalEvent::Resized { id, .. }
-        | TerminalEvent::Cleared { id }
-        | TerminalEvent::CursorDefaults { id, .. }
-        | TerminalEvent::End { id } => id,
-    }
 }
 
 fn spawn_signal_waiter(inputs: Sender<Input>) -> std::io::Result<()> {
