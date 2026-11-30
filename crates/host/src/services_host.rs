@@ -8,7 +8,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
-use taco_identity::PLUGIN_PROGRAM;
 use taco_protocol::{
     ConfigFile, HarnessId, HookCall, HookEvent, HookMessage, RuntimeAnswer, RuntimeQuery,
     TerminalId,
@@ -16,7 +15,7 @@ use taco_protocol::{
 use taco_services::{
     AgentMenuAction, AgentSetups, AgentSetupsHost, AnswerPart, ConfigChange, ConfigStore,
     ConfigWriter, HookListener, ListenerEvent, PluginHeard, Question, QuestionKind, Refusal,
-    UpdateEvent, Updater, UpdaterHost, app_version, config_file_path, focus_port_path,
+    UpdateEvent, Updater, UpdaterHost, config_file_path, focus_port_path,
 };
 use taco_settings::{Config, KeymapChange, SettingChange};
 
@@ -106,11 +105,6 @@ fn send_to_window(window: &WindowSender, output: ServicesOutput) {
     let _ = window.unbounded_send(WindowOutput::Services(output));
 }
 
-fn plugin_program_beside(executable: &Path) -> Option<PathBuf> {
-    let directory = executable.parent()?;
-    Some(directory.join(PLUGIN_PROGRAM))
-}
-
 fn start_setups(
     directory: &Path,
     activity_on: &Arc<AtomicBool>,
@@ -149,15 +143,11 @@ fn start_setups(
         on_change: Box::new(on_change),
     };
     let found = std::env::current_exe();
-    let mut executable = PathBuf::new();
-    let mut plugin_program = None;
-    if let Ok(path) = found {
-        plugin_program = plugin_program_beside(&path);
-        executable = path;
-    }
-    let version = app_version(&executable);
-    let (setups, problems) =
-        AgentSetups::start(directory.to_path_buf(), plugin_program, version, host);
+    let executable = match found {
+        Ok(path) => path,
+        Err(_) => PathBuf::new(),
+    };
+    let (setups, problems) = AgentSetups::start(directory.to_path_buf(), &executable, host);
     for problem in problems {
         send_to_window(window, ServicesOutput::Problem(problem));
     }

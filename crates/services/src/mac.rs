@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use taco_identity::PLUGIN_PROGRAM;
+
 use crate::updater::version::is_version;
 
 const APPLICATIONS_DIRECTORY: &str = "/Applications";
@@ -36,12 +38,18 @@ pub(crate) fn bundle_version(executable: &Path) -> Option<String> {
     Some(version.to_string())
 }
 
-pub fn app_version(executable: &Path) -> String {
+pub(crate) fn app_version(executable: &Path) -> String {
     let found = bundle_version(executable);
     match found {
         Some(version) => version,
         None => UNBUNDLED_VERSION.to_string(),
     }
+}
+
+/// The plugin program, which sits beside the app's own.
+pub(crate) fn plugin_program_beside(executable: &Path) -> Option<PathBuf> {
+    let directory = executable.parent()?;
+    Some(directory.join(PLUGIN_PROGRAM))
 }
 
 pub(crate) fn installed_bundle(executable: &Path) -> Option<PathBuf> {

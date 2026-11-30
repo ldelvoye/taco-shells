@@ -3,7 +3,7 @@ mod timer;
 mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,7 @@ use crate::agent_flow::{Agent, agents_of, read_state};
 use crate::agent_plugin_dirs::{add_plugin_folder, hides_plugin_folder, remove_plugin_folder};
 use crate::agent_setup_state::{AgentMenuAction, AgentSetupState, agent_menu_of};
 use crate::config_files::plugin_directory_path;
+use crate::mac::{app_version, plugin_program_beside};
 use crate::plugin_folder::refresh_plugin_folder;
 use crate::sync::lock;
 pub use notices::{
@@ -329,8 +330,7 @@ fn set_up(shared: &Arc<Shared>, agent: &Agent) -> SetUpOutcome {
 impl AgentSetups {
     pub fn start(
         config_directory: PathBuf,
-        plugin_program: Option<PathBuf>,
-        app_version: String,
+        executable: &Path,
         host: AgentSetupsHost,
     ) -> (AgentSetups, Vec<String>) {
         let home = std::env::home_dir();
@@ -342,10 +342,12 @@ impl AgentSetups {
             let harness = probed_harness()?;
             installed_version(home.as_deref(), harness)
         });
+        let plugin_program = plugin_program_beside(executable);
+        let version = app_version(executable);
         let files = SetupFiles {
             config_directory,
             plugin_program,
-            app_version,
+            app_version: version,
         };
         AgentSetups::start_with(
             agents,
