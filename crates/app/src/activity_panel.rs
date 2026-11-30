@@ -92,6 +92,11 @@ pub struct ActivityInput<'a> {
     pub look: &'a Look,
 }
 
+struct PillInk {
+    wash: Hsla,
+    text: Hsla,
+}
+
 /// Who wrote a line, which picks its colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Who {
@@ -410,6 +415,27 @@ fn pull_request_state(state: PrState, checked_ms: Option<u64>, now_ms: u64) -> O
     Some(format!("{word}, seen {seen}"))
 }
 
+fn pull_request_ink(state: PrState, look: &Look) -> PillInk {
+    match state {
+        PrState::Open => PillInk {
+            wash: look.tint(look.working),
+            text: look.working_text,
+        },
+        PrState::Draft => PillInk {
+            wash: look.tint(look.secondary_text),
+            text: look.secondary_text,
+        },
+        PrState::Merged => PillInk {
+            wash: look.tint(look.done),
+            text: look.done_text,
+        },
+        PrState::Closed => PillInk {
+            wash: look.tint(look.needs),
+            text: look.needs,
+        },
+    }
+}
+
 fn target_icon(target: &SharedTarget) -> &'static str {
     match target {
         SharedTarget::Text { .. } => TEXT_ICON,
@@ -568,12 +594,13 @@ fn shared_row(
     } = &thing.target
         && let Some(words) = pull_request_state(*state, *checked_ms, input.now_ms)
     {
+        let ink = pull_request_ink(*state, look);
         let pill = div()
             .max_w_full()
             .px(px(6.))
             .rounded(px(PILL_RADIUS))
-            .bg(look.strong_veil)
-            .text_color(look.text)
+            .bg(ink.wash)
+            .text_color(ink.text)
             .child(words);
         facts = facts.child(pill);
     }

@@ -18,6 +18,10 @@ pub const MARK_SIZE: f32 = 9.;
 const AGENT_INK: [u32; 2] = [0xA8570A, 0xF0A04A];
 const USER_INK: [u32; 2] = [0x4F7A1F, 0x7FB239];
 const OTHER_AGENT_INK: [u32; 2] = [0x8E4A9E, 0xC08AD6];
+// Working and done dark enough for small text, light then dark; needs is already.
+const WORKING_TEXT: [u32; 2] = [0xA8570A, 0xF0A04A];
+const DONE_TEXT: [u32; 2] = [0x4F7A1F, 0x7FB239];
+const TINT_ALPHA: [f32; 2] = [0.14, 0.2];
 
 const VEIL_ALPHA: f32 = 0.05;
 const STRONG_VEIL_ALPHA: f32 = 0.09;
@@ -43,6 +47,9 @@ pub struct Look {
     pub agent_ink: Hsla,
     pub user_ink: Hsla,
     pub other_agent_ink: Hsla,
+    pub working_text: Hsla,
+    pub done_text: Hsla,
+    tint_alpha: f32,
 }
 
 impl Look {
@@ -69,7 +76,15 @@ impl Look {
             agent_ink: rgb(AGENT_INK[ink_index]).into(),
             user_ink: rgb(USER_INK[ink_index]).into(),
             other_agent_ink: rgb(OTHER_AGENT_INK[ink_index]).into(),
+            working_text: rgb(WORKING_TEXT[ink_index]).into(),
+            done_text: rgb(DONE_TEXT[ink_index]).into(),
+            tint_alpha: TINT_ALPHA[ink_index],
         }
+    }
+
+    /// A light wash of a color, behind text in that color.
+    pub fn tint(&self, color: Hsla) -> Hsla {
+        color.opacity(self.tint_alpha)
     }
 
     /// The lift under the one raised thing: the selected row.
