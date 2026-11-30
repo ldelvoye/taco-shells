@@ -5,7 +5,6 @@ The redesign of the window is built: a strip of icons, panels that move to the l
 - Nothing should depend on the macOS menu bar. A Windows port is wanted, and the Mac conventions will not carry over. Setting up an agent and restarting to update are both reachable from the window now. Still to do: check that everything else the menu bar offers has a place in the window, the app's version among them, and decide what the menu bar keeps.
 - The finish of dragging a row. Three things are undecided: whether the wash shown when a row is dropped into a tab group takes the orange look, the dragged card covering the slot it is about to land in, and that card's square corners.
 - Two parts of the identity were never ruled: the corner radii and the wordmark.
-- What the window costs in CPU while a working mark is turning has not been measured.
 
 # Terminals
 
