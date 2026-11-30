@@ -2,7 +2,7 @@ use serde_json::{Map, Value, json};
 
 use super::entries::{
     CHANGED_PATHS, MAX_FAILURE_CHARACTERS, MAX_NOW_CHARACTERS, MAX_WRITTEN_CHARACTERS,
-    SUMMARY_FIELDS, activity_tool_of,
+    SUBAGENT_TOOLS, SUMMARY_FIELDS, activity_tool_of,
 };
 use super::shared::{MAX_BODY_CHARACTERS, MAX_TARGET_CHARACTERS, MAX_TITLE_CHARACTERS};
 use super::text::MAX_ENTRY_CHARACTERS;
@@ -129,6 +129,9 @@ fn keep_post_tool(payload: &Value, kept: &mut Map<String, Value>) {
                 copy_keys(tool_response, &["success", "display"], &mut response);
             }
             "Bash" => copy_keys(tool_response, &["gitOperation"], &mut response),
+            name if SUBAGENT_TOOLS.contains(&name) => {
+                copy_keys(tool_response, &["agentId"], &mut response);
+            }
             "Write" => copy_keys(tool_response, &["type", "filePath"], &mut response),
             "Artifact" => {
                 copy_keys(tool_input, &["action", "asset"], &mut input);
@@ -268,6 +271,14 @@ mod tests {
             bash["tool_response"],
             json!({"gitOperation": {"kind": "push"}})
         );
+
+        let launched = reduced_payload(&json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Agent",
+            "tool_input": {"description": "Probe", "prompt": "long"},
+            "tool_response": {"status": "async_launched", "agentId": "ad07", "description": "Probe"},
+        }));
+        assert_eq!(launched["tool_response"], json!({"agentId": "ad07"}));
 
         let note = reduced_payload(&json!({
             "hook_event_name": "PostToolUse",

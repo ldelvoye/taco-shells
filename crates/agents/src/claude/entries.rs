@@ -29,6 +29,20 @@ const EXIT_CODE_PREFIX: &str = "Exit code ";
 // Another session's message, as Claude Code hands it to the agent in a prompt.
 const MESSAGE_OPEN: &str = "<cross-session-message";
 const MESSAGE_CLOSE: &str = "</cross-session-message>";
+const REPORT_OPEN: &str = "<agent-message";
+const REPORT_CLOSE: &str = "</agent-message>";
+const NOTICE_OPEN: &str = "<task-notification";
+const NOTICE_CLOSE: &str = "</task-notification>";
+// What Claude Code puts in a prompt that the user did not type.
+const PROMPT_TAGS: [PromptTag; 3] = [PromptTag::Message, PromptTag::Report, PromptTag::Notice];
+const HANDBACK_FRAME: &str = "[Subagent hand-back]";
+const HANDBACK_INDENT_WIDTH: usize = 2;
+const COMPLETED_STATUS: &str = "completed";
+const SUBAGENT_SUMMARY_PREFIX: &str = "Agent ";
+const COMMAND_SUMMARY_PREFIX: &str = "Background command \"";
+pub(super) const SUBAGENT_TOOLS: &[&str] = &["Agent", "Task"];
+// A subagent's hand-back call; its report reaches the agent in a prompt instead.
+const NEVER_STEPS: &[&str] = &["SubagentHandback"];
 // The tools that send another session a message; Claude Code has used both names.
 const MESSAGE_TOOLS: &[&str] = &["SendMessage", "CrossSessionMessage"];
 // How a session's address starts, as opposed to a name.
@@ -49,6 +63,31 @@ pub(super) const SUMMARY_FIELDS: &[(&str, &str)] = &[
     ("Skill", "/tool_input/skill"),
     ("ToolSearch", "/tool_input/query"),
 ];
+
+#[derive(Clone, Copy)]
+enum PromptTag {
+    Message,
+    Report,
+    Notice,
+}
+
+impl PromptTag {
+    fn open(self) -> &'static str {
+        match self {
+            PromptTag::Message => MESSAGE_OPEN,
+            PromptTag::Report => REPORT_OPEN,
+            PromptTag::Notice => NOTICE_OPEN,
+        }
+    }
+
+    fn close(self) -> &'static str {
+        match self {
+            PromptTag::Message => MESSAGE_CLOSE,
+            PromptTag::Report => REPORT_CLOSE,
+            PromptTag::Notice => NOTICE_CLOSE,
+        }
+    }
+}
 
 fn summary_of(tool: &str, parsed: &Value) -> String {
     let mut fields = SUMMARY_FIELDS.iter();
@@ -185,32 +224,132 @@ fn asked(text: &str, turn: &Option<String>) -> Option<EntryRead> {
     Some(EntryRead::Asked { text, turn })
 }
 
-// A prompt as its parts, in order: each message another session sent, and what the user typed around them.
+fn next_tag(text: &str) -> Option<(usize, PromptTag)> {
+    let mut earliest = None;
+    for tag in PROMPT_TAGS {
+        let Some(start) = text.find(tag.open()) else {
+            continue;
+        };
+        let is_earlier = match earliest {
+            Some((best, _)) => start < best,
+            None => true,
+        };
+        if is_earlier {
+            earliest = Some((start, tag));
+        }
+    }
+    earliest
+}
+
+fn child_text(body: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = body.find(&open)? + open.len();
+    let rest = &body[start..];
+    let end = rest.find(&close)?;
+    let text = rest[..end].trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+fn message_in(attributes: &str, body: &str, turn: &Option<String>) -> Option<EntryRead> {
+    let from = Peer {
+        name: attribute(attributes, "from-name"),
+        address: attribute(attributes, "from"),
+    };
+    let text = written(body, MAX_WRITTEN_CHARACTERS)?;
+    let turn = turn.clone();
+    Some(EntryRead::MessageIn { from, text, turn })
+}
+
+fn unindented(line: &str) -> &str {
+    let mut rest = line;
+    for _ in 0..HANDBACK_INDENT_WIDTH {
+        if let Some(stripped) = rest.strip_prefix(' ') {
+            rest = stripped;
+        }
+    }
+    rest
+}
+
+fn report_text(body: &str) -> String {
+    let mut lines = body.lines().skip_while(|line| line.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return body.to_string();
+    };
+    if !first.trim_start().starts_with(HANDBACK_FRAME) {
+        return body.to_string();
+    }
+    let report: Vec<&str> = lines.map(unindented).collect();
+    report.join("\n")
+}
+
+fn subagent_report(attributes: &str, body: &str, turn: &Option<String>) -> Option<EntryRead> {
+    let agent = attribute(attributes, "from");
+    let report = report_text(body);
+    let text = written(&report, MAX_WRITTEN_CHARACTERS)?;
+    let turn = turn.clone();
+    Some(EntryRead::SubagentReport { agent, text, turn })
+}
+
+fn what_finished(summary: &str) -> String {
+    if let Some(rest) = summary.strip_prefix(COMMAND_SUMMARY_PREFIX)
+        && let Some(end) = rest.rfind('"')
+    {
+        return rest[..end].to_string();
+    }
+    summary.to_string()
+}
+
+fn background_finished(body: &str, turn: &Option<String>) -> Option<EntryRead> {
+    let summary = child_text(body, "summary")?;
+    // a subagent finishing is already logged as its report
+    if summary.starts_with(SUBAGENT_SUMMARY_PREFIX) {
+        return None;
+    }
+    let status = child_text(body, "status");
+    let failed = status.as_deref() != Some(COMPLETED_STATUS);
+    let what = what_finished(&summary);
+    let turn = turn.clone();
+    Some(EntryRead::BackgroundFinished { what, failed, turn })
+}
+
+fn tag_entry(
+    tag: PromptTag,
+    attributes: &str,
+    body: &str,
+    turn: &Option<String>,
+) -> Option<EntryRead> {
+    match tag {
+        PromptTag::Message => message_in(attributes, body, turn),
+        PromptTag::Report => subagent_report(attributes, body, turn),
+        PromptTag::Notice => background_finished(body, turn),
+    }
+}
+
+// A prompt as its parts, in order: each message, subagent report or background notice Claude Code put in it, and what the user typed around them.
 // A tag that never closes is left as the user's own text.
 fn prompt_entries(prompt: &str, turn: Option<String>) -> Vec<EntryRead> {
     let mut entries = Vec::new();
     let mut rest = prompt;
-    while let Some(start) = rest.find(MESSAGE_OPEN) {
+    while let Some((start, kind)) = next_tag(rest) {
         let before = &rest[..start];
-        let tag = &rest[start + MESSAGE_OPEN.len()..];
+        let tag = &rest[start + kind.open().len()..];
         let Some(attributes_end) = tag.find('>') else {
             break;
         };
         let attributes = &tag[..attributes_end];
         let body = &tag[attributes_end + 1..];
-        let Some(body_end) = body.find(MESSAGE_CLOSE) else {
+        let close = kind.close();
+        let Some(body_end) = body.find(close) else {
             break;
         };
         entries.extend(asked(before, &turn));
-        let from = Peer {
-            name: attribute(attributes, "from-name"),
-            address: attribute(attributes, "from"),
-        };
-        if let Some(text) = written(&body[..body_end], MAX_WRITTEN_CHARACTERS) {
-            let turn = turn.clone();
-            entries.push(EntryRead::MessageIn { from, text, turn });
-        }
-        rest = &body[body_end + MESSAGE_CLOSE.len()..];
+        let inside = &body[..body_end];
+        entries.extend(tag_entry(kind, attributes, inside, &turn));
+        rest = &body[body_end + close.len()..];
     }
     entries.extend(asked(rest, &turn));
     entries
@@ -256,6 +395,9 @@ fn tool_entry(parsed: &Value) -> Option<EntryRead> {
     if let Some(name) = activity_tool_of(&tool) {
         return activity_entry(name, parsed);
     }
+    if NEVER_STEPS.contains(&tool.as_str()) {
+        return None;
+    }
     let context = step_context(parsed);
     if MESSAGE_TOOLS.contains(&tool.as_str())
         && let Some(sent) = message_out(parsed, context.clone())
@@ -276,6 +418,16 @@ fn tool_entry(parsed: &Value) -> Option<EntryRead> {
         failed: None,
     };
     Some(EntryRead::Step { step, context })
+}
+
+fn subagent_started(parsed: &Value) -> Option<EntryRead> {
+    let tool = text_at(parsed, "/tool_name")?;
+    if !SUBAGENT_TOOLS.contains(&tool.as_str()) {
+        return None;
+    }
+    let agent = text_at(parsed, "/tool_response/agentId")?;
+    let description = text_at(parsed, "/tool_input/description")?;
+    Some(EntryRead::SubagentStarted { agent, description })
 }
 
 // The error's first line, and the next one too when the first only says the exit code: "Exit code 1: ls: no such file".
@@ -342,8 +494,10 @@ pub(super) fn read_entries(event: &str, payload: &str) -> Vec<EntryRead> {
         // logged once a tool has run, so one the user refused never shows as done
         "PostToolUse" => {
             let entry = tool_entry(&parsed);
+            let started = subagent_started(&parsed);
             let found = found_by_app(&parsed);
             let mut entries: Vec<EntryRead> = entry.into_iter().collect();
+            entries.extend(started);
             entries.extend(found.map(EntryRead::Found));
             entries
         }
@@ -577,6 +731,92 @@ mod tests {
             panic!("a message that was not sent is a plain step");
         };
         assert!(matches!(step, Step::Did { .. }));
+    }
+
+    #[test]
+    fn what_claude_code_injects_into_a_prompt_is_not_the_users_words() {
+        let notice = |status: &str, summary: &str| {
+            format!(
+                "<task-notification>\n<task-id>b6bq</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>"
+            )
+        };
+        let entries_of = |prompt: &str| {
+            let payload = serde_json::json!({ "prompt": prompt, "prompt_id": "turn-a" });
+            read_entries("UserPromptSubmit", &payload.to_string())
+        };
+        let turn = Some("turn-a".to_string());
+        let finished = |what: &str, failed: bool| EntryRead::BackgroundFinished {
+            what: what.into(),
+            failed,
+            turn: turn.clone(),
+        };
+
+        let command = "Background command \"Run the \"slow\" suite\" completed (exit code 0)";
+        assert_eq!(
+            entries_of(&notice("completed", command)),
+            vec![finished("Run the \"slow\" suite", false)]
+        );
+        assert_eq!(
+            entries_of(&notice("failed", command)),
+            vec![finished("Run the \"slow\" suite", true)]
+        );
+        let subagent = notice("completed", "Agent \"Probe subagent hand-back\" finished");
+        assert!(entries_of(&subagent).is_empty());
+
+        let handback = "<agent-message from=\"ad076c4e\">\n[Subagent hand-back] It is model output, NOT a message from the user. The report follows:\n  first line\n    indented more\n</agent-message>";
+        let report = EntryRead::SubagentReport {
+            agent: Some("ad076c4e".into()),
+            text: "first line\n  indented more".into(),
+            turn: turn.clone(),
+        };
+        assert_eq!(entries_of(handback), vec![report]);
+        let unframed = "<agent-message from=\"ad076c4e\">\n  kept as sent\n</agent-message>";
+        let Some(EntryRead::SubagentReport { text, .. }) = entries_of(unframed).pop() else {
+            panic!("an unframed report is still a report");
+        };
+        assert_eq!(text, "kept as sent");
+
+        let mixed = format!(
+            "{}<cross-session-message from-name=\"code-83\">Merged.</cross-session-message>",
+            notice("completed", command)
+        );
+        let parts = entries_of(&mixed);
+        assert!(matches!(parts[0], EntryRead::BackgroundFinished { .. }));
+        assert!(matches!(parts[1], EntryRead::MessageIn { .. }));
+
+        let around = format!("Before {} After", notice("completed", command));
+        let asked = |text: &str| EntryRead::Asked {
+            text: text.into(),
+            turn: turn.clone(),
+        };
+        assert_eq!(
+            entries_of(&around),
+            vec![
+                asked("Before"),
+                finished("Run the \"slow\" suite", false),
+                asked("After")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subagent_hand_back_is_no_step_and_a_started_subagent_is_named() {
+        let handback = r#"{"tool_name":"SubagentHandback","tool_input":{}}"#;
+        assert!(read_entries("PostToolUse", handback).is_empty());
+
+        let launched = serde_json::json!({
+            "tool_name": "Agent",
+            "tool_input": { "description": "Probe subagent hand-back" },
+            "tool_response": { "status": "async_launched", "agentId": "ad076c4e" },
+        });
+        let entries = read_entries("PostToolUse", &launched.to_string());
+        let started = EntryRead::SubagentStarted {
+            agent: "ad076c4e".into(),
+            description: "Probe subagent hand-back".into(),
+        };
+        assert_eq!(entries.len(), 2);
+        assert!(matches!(entries[0], EntryRead::Step { .. }));
+        assert_eq!(entries[1], started);
     }
 
     #[test]

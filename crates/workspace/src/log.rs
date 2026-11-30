@@ -186,6 +186,19 @@ impl Log {
         self.append(Author::OtherAgent(from), kind, at_ms)
     }
 
+    /// A background task finishing, which reaches the agent as a prompt and starts or joins a turn the same way.
+    pub fn append_background_finished(
+        &mut self,
+        what: String,
+        failed: bool,
+        turn: Option<String>,
+        at_ms: u64,
+    ) -> ActivityEntry {
+        self.start_or_join_turn(turn);
+        let kind = ActivityKind::BackgroundFinished { what, failed };
+        self.append(Author::App, kind, at_ms)
+    }
+
     // A prompt from a new turn, or with no turn id, closes the open stretch with no note.
     fn start_or_join_turn(&mut self, turn: Option<String>) {
         let same_turn = turn.is_some() && turn == self.turn;
@@ -351,6 +364,7 @@ mod tests {
         r#"{"seq":11,"at_ms":12,"author":"App","kind":{"SessionStarted":{"source":"Resumed"}}}"#,
         r#"{"seq":12,"at_ms":13,"author":"App","kind":{"SessionStarted":{"source":"Compacted"}}}"#,
         r#"{"seq":13,"at_ms":14,"author":"App","kind":{"SessionStarted":{"source":"Cleared"}}}"#,
+        r#"{"seq":14,"at_ms":15,"author":"App","kind":{"BackgroundFinished":{"what":"cargo test","failed":true}}}"#,
     ];
 
     #[test]
@@ -477,6 +491,8 @@ mod tests {
         // a message that starts a new turn closes the stretch, as a prompt does
         log.append_message_in(peer("code-83"), "Merged.".into(), turn("turn-c"), 0);
         log.append_step(ran("git pull"), &in_turn("turn-c", false), 0);
+        log.append_background_finished("cargo build".into(), false, turn("turn-d"), 0);
+        log.append_step(ran("cargo run"), &in_turn("turn-d", false), 0);
 
         let expected = [
             "message from code-83",
@@ -492,6 +508,8 @@ mod tests {
             "step 10 in 7",
             "message from code-83",
             "step 12 in 12",
+            "background",
+            "step 14 in 14",
         ];
         assert_eq!(stretches(&log), expected);
     }
