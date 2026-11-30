@@ -8,8 +8,9 @@ use gpui::{
 use taco_protocol::{DrawnState, Edge, Panel, PanelPlace};
 use taco_rules::{DropMark, open_on, selected_terminal};
 
-use super::WindowView;
+use super::{MapPlace, WindowView};
 use crate::activity_panel::{ActivityInput, activity_panel, now_ms};
+use crate::agent_map::view::full_view;
 use crate::banners::{Notices, banner_cards, banners_of};
 use crate::drive::mark;
 use crate::look::{STRIP_WIDTH, TITLE_BAR_HEIGHT};
@@ -111,13 +112,7 @@ impl WindowView {
     ) -> Div {
         let look = &self.look;
         let edge = place.edge;
-        // A size saved in a larger window, or edited by hand, must not cover the middle.
-        let mut size = bounded_size(edge, place.size, self.viewport);
-        if let Some((resized, live)) = self.arrangement.resizing
-            && resized == panel
-        {
-            size = live;
-        }
+        let size = self.panel_size(panel, place);
         match panel {
             Panel::Terminals => {
                 let now = Instant::now();
@@ -140,6 +135,8 @@ impl WindowView {
                 if let Some(terminal) = terminal {
                     agent_row = drawn.agent_rows.get(terminal);
                 }
+                let map = self.map_input(MapPlace::Pinned, terminal);
+                let narrowed = self.narrowed_subagent();
                 let input = ActivityInput {
                     terminal,
                     agent_row,
@@ -150,11 +147,25 @@ impl WindowView {
                     shared_all_shown: self.activity.shared_all_shown,
                     now_ms: now_ms(),
                     look,
+                    map,
+                    map_in_middle: self.map.full_open,
+                    narrowed,
                 };
                 let contents = activity_panel(&input, cx);
                 docked(panel, edge, size, contents, look, cx)
             }
         }
+    }
+
+    // A size saved in a larger window, or edited by hand, must not cover the middle.
+    fn panel_size(&self, panel: Panel, place: &PanelPlace) -> f32 {
+        let mut size = bounded_size(place.edge, place.size, self.viewport);
+        if let Some((resized, live)) = self.arrangement.resizing
+            && resized == panel
+        {
+            size = live;
+        }
+        size
     }
 
     // The selected terminal, with the banners as cards over it so they never change its size.
@@ -189,6 +200,12 @@ impl WindowView {
                 let drawn_page = self.page_element(shown, now, reduce_motion, cx);
                 let fading_in = drawn_page.opacity(appeared).track_focus(&self.pages.focus);
                 terminal = terminal.child(fading_in);
+            }
+            None if self.map.full_open => {
+                let selected = selected_terminal(drawn.arrangement.as_ref());
+                if let Some(input) = self.map_input(MapPlace::Full, selected) {
+                    terminal = terminal.child(full_view(&input, cx));
+                }
             }
             None => match &self.activity.opened {
                 Some(opened) => {

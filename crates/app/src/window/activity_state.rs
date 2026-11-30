@@ -1,6 +1,7 @@
 //! The window's activity log and shared things: what it watches, folds and opens.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::{AppContext, Context, FocusHandle};
 use taco_protocol::{
@@ -17,7 +18,7 @@ use crate::shared_view::{Content, OpenedThing, file_content};
 /// Agent Activity's log, what is unfolded in it, and the shared thing opened in the middle.
 pub(super) struct ActivityState {
     pub(super) log: ActivityLog,
-    pub(super) map: AgentMap,
+    pub(super) map: Rc<AgentMap>,
     /// The stretch numbers whose steps are shown.
     pub(super) folds_open: HashSet<u64>,
     /// The `seq` of each long text in the log shown whole.

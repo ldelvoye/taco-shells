@@ -9,11 +9,14 @@ use gpui::{
     ParentElement, Stateful, StatefulInteractiveElement, Styled, div, px, rgb, svg,
 };
 use taco_protocol::{
-    AgentRow, Author, Peer, PrState, RowState, SharedTarget, SharedThing, StartSource, TerminalId,
+    AgentRow, Author, MapSubagent, Peer, PrState, RowState, SharedTarget, SharedThing, StartSource,
+    TerminalId,
 };
 use taco_services::AgentSetupNotice;
 
-use crate::activity_log::{ActivityLog, LogItem, Stretch, log_items, preview};
+use crate::activity_log::{ActivityLog, LogItem, Stretch, StretchStep, log_items, preview};
+use crate::agent_map::scene::UNNAMED_SUBAGENT;
+use crate::agent_map::view::{MapInput, PINNED_HEIGHT, map_view, step_count, subagent_summary};
 use crate::assets::{DOCUMENT_ICON, IMAGE_ICON, LINK_ICON, PULL_REQUEST_ICON, TEXT_ICON};
 use crate::look::{Look, SMALL_TEXT_SIZE};
 use crate::parts;
@@ -71,6 +74,19 @@ const SHARED_SHOWN: usize = 5;
 const SHARED_ICON_SIZE: f32 = 16.;
 const SHARED_RADIUS: f32 = 9.;
 const SHOW_FEWER: &str = "Show fewer";
+const AGENTS_HEADING: &str = "AGENTS";
+const CAPTION_GAP: f32 = 8.;
+const MAP_SECTION_GAP: f32 = 6.;
+const SHOWING_ID: &str = "activity-show-everything";
+const SHOW_EVERYTHING: &str = "Show everything";
+const MAP_IN_MIDDLE: &str = "The map is open in the middle.";
+const BACK_TO_TERMINAL_ID: &str = "activity-map-back-to-terminal";
+const BACK_TO_TERMINAL: &str = "Back to the terminal";
+const REPORTED_LABEL: &str = "Reported back";
+const ASKED_BY_AGENT_LABEL: &str = "Asked by the agent";
+const BAR_PADDING_X: f32 = 10.;
+const BAR_PADDING_Y: f32 = 6.;
+const BAR_GAP: f32 = 8.;
 const PILL_RADIUS: f32 = 8.;
 const NO_LONGER_SHARED: &str = "no longer in Shared";
 const FAILED_MARK: &str = "×";
@@ -92,6 +108,12 @@ pub struct ActivityInput<'a> {
     pub shared_all_shown: bool,
     pub now_ms: u64,
     pub look: &'a Look,
+    /// The pinned map; none when it has no box to draw.
+    pub map: Option<MapInput<'a>>,
+    /// Whether the map is open in the middle, so the panel says so in place of drawing it.
+    pub map_in_middle: bool,
+    /// The subagent the log is narrowed to; none shows the whole log.
+    pub narrowed: Option<&'a MapSubagent>,
 }
 
 struct PillInk {
@@ -319,6 +341,9 @@ fn log_section(input: &ActivityInput, row: &AgentRow, cx: &mut Context<WindowVie
             .child(text);
         top.push(header);
     }
+    if let Some(map) = &input.map {
+        top.push(map_section(map, input.map_in_middle, cx));
+    }
     if let Some(shared) = shared_section(input, cx) {
         top.push(shared);
     }
@@ -332,6 +357,11 @@ fn log_section(input: &ActivityInput, row: &AgentRow, cx: &mut Context<WindowVie
             .border_color(look.hairline)
             .children(top);
         section = section.child(above_the_log);
+    }
+    if let Some(subagent) = input.narrowed {
+        let bar = narrowed_bar(subagent, input.look, cx);
+        let entries = narrowed_entries(subagent, input);
+        return section.child(bar).children(entries);
     }
     let agent_working = matches!(row.state, RowState::Working | RowState::Needs);
     let items = log_items(input.log, agent_working);
@@ -391,6 +421,156 @@ fn now_card(now: &str, row: &AgentRow, input: &ActivityInput) -> Div {
         card = card.child(state_line);
     }
     card
+}
+
+fn map_section(map: &MapInput, in_middle: bool, cx: &mut Context<WindowView>) -> Div {
+    let look = map.look;
+    let heading = div()
+        .flex_none()
+        .text_size(px(SHARED_HEADING_SIZE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(look.agent_ink)
+        .child(AGENTS_HEADING);
+    let mut summary_text = String::new();
+    if let Some(terminal) = map.selected {
+        summary_text = subagent_summary(&map.scene, terminal);
+    }
+    let summary = div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(SMALL_TEXT_SIZE))
+        .text_color(look.secondary_text)
+        .child(summary_text);
+    let caption = div()
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .gap(px(CAPTION_GAP))
+        .child(heading)
+        .child(summary);
+    let section = div()
+        .flex()
+        .flex_col()
+        .gap(px(MAP_SECTION_GAP))
+        .child(caption);
+    if in_middle {
+        let line = open_in_middle_line(look, cx);
+        return section.child(line);
+    }
+    let height = px(PINNED_HEIGHT).into();
+    let drawn = map_view(map, height, cx);
+    section.child(drawn)
+}
+
+fn open_in_middle_line(look: &Look, cx: &mut Context<WindowView>) -> Div {
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_color(look.secondary_text)
+        .child(MAP_IN_MIDDLE);
+    let button = quiet_button(BACK_TO_TERMINAL_ID.into(), BACK_TO_TERMINAL, look);
+    let back = button.on_click(cx.listener(|view, _, _, cx| view.close_full_map(cx)));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(BAR_GAP))
+        .px(px(BAR_PADDING_X))
+        .py(px(BAR_PADDING_Y))
+        .rounded(px(CARD_RADIUS))
+        .bg(look.veil)
+        .child(words)
+        .child(back)
+}
+
+fn narrowed_bar(subagent: &MapSubagent, look: &Look, cx: &mut Context<WindowView>) -> Div {
+    let mut state = RowState::Done;
+    if subagent.running {
+        state = RowState::Working;
+    }
+    let mark = state_mark(Some(state), look);
+    let mut description = UNNAMED_SUBAGENT;
+    if let Some(named) = &subagent.description {
+        description = named;
+    }
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(format!("Showing {description}"));
+    let button = quiet_button(SHOWING_ID.into(), SHOW_EVERYTHING, look);
+    let clear = button.on_click(cx.listener(|view, _, _, cx| view.show_everything(cx)));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(BAR_GAP))
+        .mt(px(ITEM_PADDING))
+        .px(px(BAR_PADDING_X))
+        .py(px(BAR_PADDING_Y))
+        .rounded(px(CARD_RADIUS))
+        .bg(look.strong_veil)
+        .child(mark)
+        .child(words)
+        .child(clear)
+}
+
+fn narrowed_entries(subagent: &MapSubagent, input: &ActivityInput) -> Vec<AnyElement> {
+    let mut shown = Vec::new();
+    if let Some(report) = &subagent.report {
+        let mut reported_at = subagent.started_ms;
+        if let Some(stopped) = subagent.stopped_ms {
+            reported_at = stopped;
+        }
+        let said = div().min_w_0().child(report.clone()).into_any_element();
+        shown.push(entry(
+            Who::Agent,
+            REPORTED_LABEL,
+            reported_at,
+            vec![said],
+            input,
+        ));
+    }
+    let mut steps_label = WORKING_LABEL.to_string();
+    if !subagent.running {
+        steps_label = step_count(subagent.steps);
+    }
+    let recent: Vec<StretchStep> = subagent
+        .recent_steps
+        .iter()
+        .cloned()
+        .map(StretchStep::Step)
+        .collect();
+    let mut steps_body = Vec::new();
+    if !recent.is_empty() {
+        let list = step_list(&recent, input.look);
+        steps_body.push(list.into_any_element());
+    }
+    let steps = entry(
+        Who::App,
+        &steps_label,
+        subagent.started_ms,
+        steps_body,
+        input,
+    );
+    shown.push(steps);
+    if let Some(brief) = &subagent.brief {
+        let said = div().min_w_0().child(brief.clone()).into_any_element();
+        let asked = entry(
+            Who::Agent,
+            ASKED_BY_AGENT_LABEL,
+            subagent.started_ms,
+            vec![said],
+            input,
+        );
+        shown.push(asked);
+    }
+    shown
 }
 
 fn shown_count(total: usize, all_shown: bool) -> usize {
@@ -882,6 +1062,18 @@ fn fold(
     if !is_open {
         return Some(column.into_any_element());
     }
+    let list = step_list(&steps.steps, look);
+    column = column.child(list);
+    if steps.earlier_not_loaded {
+        let id = element_id("earlier", number);
+        let button = aligned_button(id, LOAD_EARLIER, look);
+        let earlier = button.on_click(cx.listener(|view, _, _, _| view.show_older()));
+        column = column.child(earlier);
+    }
+    Some(column.into_any_element())
+}
+
+fn step_list(steps: &[StretchStep], look: &Look) -> Div {
     let mut list = div()
         .flex()
         .flex_col()
@@ -892,21 +1084,14 @@ fn fold(
         .font_family(STEP_FONT)
         .text_size(px(STEP_TEXT_SIZE))
         .text_color(look.secondary_text);
-    for line in step_lines(&steps.steps) {
+    for line in step_lines(steps) {
         let mut step = div().flex().flex_col().min_w_0().child(line.text);
         if let Some(error) = &line.failed {
             step = step.child(failure_line(error, look));
         }
         list = list.child(step);
     }
-    column = column.child(list);
-    if steps.earlier_not_loaded {
-        let id = element_id("earlier", number);
-        let button = aligned_button(id, LOAD_EARLIER, look);
-        let earlier = button.on_click(cx.listener(|view, _, _, _| view.show_older()));
-        column = column.child(earlier);
-    }
-    Some(column.into_any_element())
+    list
 }
 
 // The hairlines shrink to nothing before the words wrap.

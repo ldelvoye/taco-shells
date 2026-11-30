@@ -3,6 +3,7 @@
 mod activity_log;
 mod activity_panel;
 mod addresses;
+mod agent_map;
 mod assets;
 mod banners;
 mod capture;
