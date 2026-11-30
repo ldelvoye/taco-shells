@@ -48,6 +48,23 @@ pub enum EntryRead {
     },
     /// A thing the app found in what the agent did, for Shared.
     Found(Found),
+    /// The final report a background subagent handed back, from the subagent with this id.
+    SubagentReport {
+        agent: Option<String>,
+        text: String,
+        turn: Option<String>,
+    },
+    /// A background task that finished, and whether it failed.
+    BackgroundFinished {
+        what: String,
+        failed: bool,
+        turn: Option<String>,
+    },
+    /// A background subagent the agent started; it names the subagent's later report and is not logged.
+    SubagentStarted {
+        agent: String,
+        description: String,
+    },
 }
 
 /// What the app found to share from one of the agent's tools.

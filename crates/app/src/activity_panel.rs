@@ -41,6 +41,8 @@ const UNNOTED_LABEL: &str = "No note from the agent";
 const WORKING_LABEL: &str = "Steps so far";
 const ASKED_LABEL: &str = "You asked";
 const ASKED_FOR_NOTE_LABEL: &str = "The app asked for a note";
+const BACKGROUND_FINISHED_LABEL: &str = "Background task finished";
+const BACKGROUND_FAILED_LABEL: &str = "Background task failed";
 const STEP_FONT: &str = "Menlo";
 const STEP_TEXT_SIZE: f32 = 11.;
 const PANEL_PADDING: f32 = 12.;
@@ -712,6 +714,19 @@ fn item_element(item: &LogItem, input: &ActivityInput, cx: &mut Context<WindowVi
         }
         LogItem::AskedForNote { at_ms, .. } => {
             entry(Who::App, ASKED_FOR_NOTE_LABEL, *at_ms, Vec::new(), input)
+        }
+        LogItem::BackgroundFinished {
+            seq,
+            at_ms,
+            what,
+            failed,
+        } => {
+            let mut label = BACKGROUND_FINISHED_LABEL;
+            if *failed {
+                label = BACKGROUND_FAILED_LABEL;
+            }
+            let said = long_text(*seq, what, input, cx);
+            entry(Who::App, label, *at_ms, vec![said], input)
         }
         LogItem::SessionStarted { at_ms, source, .. } => {
             session_divider(*source, *at_ms, input).into_any_element()

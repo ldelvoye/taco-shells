@@ -69,6 +69,39 @@ fn a_log_belongs_to_its_terminal_across_sessions_and_only_the_watched_one_is_str
 }
 
 #[test]
+fn a_subagent_report_is_logged_under_what_the_subagent_was_started_for() {
+    let mut workspace = workspace();
+    let launched = serde_json::json!({
+        "tool_name": "Agent",
+        "tool_input": { "description": "Probe subagent hand-back" },
+        "tool_response": { "agentId": "ad076c4e" },
+    });
+    tool_used(&mut workspace, "t1", launched);
+    let report = |agent: &str| {
+        format!(
+            "<agent-message from=\"{agent}\">\n[Subagent hand-back] The report follows:\n  done\n</agent-message>"
+        )
+    };
+    prompted(&mut workspace, "t1", SESSION, None, &report("ad076c4e"));
+    prompted(
+        &mut workspace,
+        "t1",
+        SESSION,
+        None,
+        &report("never-started"),
+    );
+
+    let lines = stretches(&mut workspace, "t1");
+    assert_eq!(
+        lines[1..],
+        [
+            "message from Probe subagent hand-back",
+            "message from subagent"
+        ]
+    );
+}
+
+#[test]
 fn a_log_file_stays_small_and_a_failed_write_is_made_good_by_the_next_one() {
     let disk = Disk::default();
     let mut workspace = Workspace::new(options_on(&disk, 0));

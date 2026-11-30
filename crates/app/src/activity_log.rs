@@ -70,6 +70,12 @@ pub enum LogItem {
         seq: u64,
         at_ms: u64,
     },
+    BackgroundFinished {
+        seq: u64,
+        at_ms: u64,
+        what: String,
+        failed: bool,
+    },
     SessionStarted {
         seq: u64,
         at_ms: u64,
@@ -242,6 +248,16 @@ pub fn log_items(log: &ActivityLog, agent_working: bool) -> Vec<LogItem> {
                 });
             }
             ActivityKind::AskedForNote => items.push(LogItem::AskedForNote { seq, at_ms }),
+            ActivityKind::BackgroundFinished { what, failed } => {
+                let what = what.clone();
+                let failed = *failed;
+                items.push(LogItem::BackgroundFinished {
+                    seq,
+                    at_ms,
+                    what,
+                    failed,
+                });
+            }
             ActivityKind::SessionStarted { source } => {
                 let source = *source;
                 items.push(LogItem::SessionStarted { seq, at_ms, source });
@@ -548,6 +564,7 @@ mod tests {
                 LogItem::MessageOut { seq, .. } => format!("out {seq}"),
                 LogItem::Shared { seq, .. } => format!("shared {seq}"),
                 LogItem::AskedForNote { seq, .. } => format!("asked for note {seq}"),
+                LogItem::BackgroundFinished { seq, .. } => format!("background {seq}"),
                 LogItem::SessionStarted { seq, .. } => format!("session {seq}"),
             };
             lines.push(line);

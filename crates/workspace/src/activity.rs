@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use taco_agents::{EntryRead, Found, PullRequestSeen};
 use taco_protocol::{
-    ActivityEntry, ActivityEvent, ActivityKind, ActivityRequest, Author, Board, SharedThing,
+    ActivityEntry, ActivityEvent, ActivityKind, ActivityRequest, Author, Board, Peer, SharedThing,
     StartSource, TerminalId,
 };
 
@@ -12,11 +12,15 @@ use crate::log::{Log, line_of};
 use crate::outbound::Outbound;
 use crate::storage::Storage;
 
+const UNKNOWN_SUBAGENT: &str = "subagent";
+
 /// Agent Activity for every terminal: the logs, the boards and the terminal the panel watches.
 #[derive(Default)]
 pub(crate) struct Activity {
     logs: BTreeMap<TerminalId, Log>,
     boards: BTreeMap<TerminalId, TerminalBoard>,
+    /// What each terminal's background subagents were started for, by subagent id.
+    subagents: BTreeMap<TerminalId, BTreeMap<String, String>>,
     /// The terminal Agent Activity shows; it is sent each entry as it is logged.
     watched: Option<TerminalId>,
 }
@@ -175,6 +179,7 @@ impl Activity {
         if !frozen {
             self.logs.remove(terminal);
             self.boards.remove(terminal);
+            self.subagents.remove(terminal);
             storage.delete_log(terminal);
             storage.delete_state(terminal);
         }
@@ -218,6 +223,25 @@ impl Activity {
             EntryRead::MessageIn { from, text, turn } => {
                 self.log_entry(storage, terminal, out, |log| {
                     log.append_message_in(from, text, turn, now_ms)
+                });
+            }
+            EntryRead::SubagentStarted { agent, description } => {
+                let started = self.subagents.entry(terminal.clone()).or_default();
+                started.insert(agent, description);
+            }
+            EntryRead::SubagentReport { agent, text, turn } => {
+                let description = self.subagent_description(terminal, agent);
+                let from = Peer {
+                    name: Some(description),
+                    address: None,
+                };
+                self.log_entry(storage, terminal, out, |log| {
+                    log.append_message_in(from, text, turn, now_ms)
+                });
+            }
+            EntryRead::BackgroundFinished { what, failed, turn } => {
+                self.log_entry(storage, terminal, out, |log| {
+                    log.append_background_finished(what, failed, turn, now_ms)
                 });
             }
             EntryRead::Step { step, context } => {
@@ -272,6 +296,19 @@ impl Activity {
             }
         }
         logged
+    }
+
+    fn subagent_description(&self, terminal: &TerminalId, agent: Option<String>) -> String {
+        let Some(agent) = agent else {
+            return UNKNOWN_SUBAGENT.to_string();
+        };
+        let Some(started) = self.subagents.get(terminal) else {
+            return UNKNOWN_SUBAGENT.to_string();
+        };
+        match started.get(&agent) {
+            Some(description) => description.clone(),
+            None => UNKNOWN_SUBAGENT.to_string(),
+        }
     }
 
     // The thing goes to the top of Shared and gets a log line of its own; only a note closes the open stretch.

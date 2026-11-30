@@ -70,6 +70,11 @@ pub enum ActivityKind {
     },
     /// The app asked the agent for a note before it finished.
     AskedForNote,
+    /// A background task finished; `what` is its description and `failed` says it did not succeed.
+    BackgroundFinished {
+        what: String,
+        failed: bool,
+    },
     SessionStarted {
         source: StartSource,
     },
