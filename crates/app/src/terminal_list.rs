@@ -511,7 +511,12 @@ fn raised(shown: Div, look: &Look) -> Div {
 
 /// The mark for an agent's state, or an empty space of the same size.
 pub fn state_mark(state: Option<RowState>, look: &Look) -> AnyElement {
-    let place = div().flex_none().size(px(MARK_SIZE));
+    sized_state_mark(state, MARK_SIZE, look)
+}
+
+/// The mark for an agent's state at `mark_size`, or an empty space of that size.
+pub fn sized_state_mark(state: Option<RowState>, mark_size: f32, look: &Look) -> AnyElement {
+    let place = div().flex_none().size(px(mark_size));
     match state {
         Some(RowState::Working) => {
             // Turned in the scene the window already has: no view is drawn again while it spins.
@@ -519,17 +524,17 @@ pub fn state_mark(state: Option<RowState>, look: &Look) -> AnyElement {
             let spin = turn.with_max_fps(MARK_FPS);
             let ring = svg()
                 .path(WORKING_ICON)
-                .size(px(MARK_SIZE))
+                .size(px(mark_size))
                 .with_timed_transformation(spin);
             ring.flex_none().text_color(look.working).into_any_element()
         }
         Some(RowState::Needs) => {
-            let ripple = ripple(look);
+            let ripple = ripple(mark_size, look);
             let dot = place.relative().rounded_full().bg(look.needs);
             dot.child(ripple).into_any_element()
         }
         Some(RowState::Done) => {
-            let check = svg().path(DONE_ICON).size(px(MARK_SIZE));
+            let check = svg().path(DONE_ICON).size(px(mark_size));
             check.flex_none().text_color(look.done).into_any_element()
         }
         Some(RowState::Idle) | None => place.into_any_element(),
@@ -576,9 +581,9 @@ fn ease_out(delta: f32) -> f32 {
 }
 
 // The site's needs-you ripple: a copy of the dot that grows to 2.8 times its size as it fades from half to nothing.
-fn ripple(look: &Look) -> AnyElement {
-    let box_size = MARK_SIZE * RIPPLE_GROWTH;
-    let offset = (box_size - MARK_SIZE) / 2.;
+fn ripple(mark_size: f32, look: &Look) -> AnyElement {
+    let box_size = mark_size * RIPPLE_GROWTH;
+    let offset = (box_size - mark_size) / 2.;
     let start = Transformation::alpha(RIPPLE_START_ALPHA);
     let end = Transformation::scale(size(RIPPLE_GROWTH, RIPPLE_GROWTH)).with_alpha(0.);
     let pulse = TimedTransformation::new(RIPPLE_PERIOD)
