@@ -38,6 +38,8 @@ const PROMPT_TAGS: [PromptTag; 3] = [PromptTag::Message, PromptTag::Report, Prom
 const HANDBACK_FRAME: &str = "[Subagent hand-back]";
 const HANDBACK_INDENT_WIDTH: usize = 2;
 const COMPLETED_STATUS: &str = "completed";
+// A subagent's description, brief or report keeps this many characters.
+const MAX_SUBAGENT_CHARACTERS: usize = 1_000;
 const SUBAGENT_SUMMARY_PREFIX: &str = "Agent ";
 const COMMAND_SUMMARY_PREFIX: &str = "Background command \"";
 pub(super) const SUBAGENT_TOOLS: &[&str] = &["Agent", "Task"];
@@ -358,10 +360,7 @@ fn prompt_entries(prompt: &str, turn: Option<String>) -> Vec<EntryRead> {
 fn step_context(parsed: &Value) -> StepContext {
     let turn = text_at(parsed, "/prompt_id");
     let agent = text_at(parsed, "/agent_id");
-    StepContext {
-        turn,
-        subagent: agent.is_some(),
-    }
+    StepContext { turn, agent }
 }
 
 // A message the agent sent another session, once it went; none for one that did not, which stays a plain step.
@@ -420,14 +419,55 @@ fn tool_entry(parsed: &Value) -> Option<EntryRead> {
     Some(EntryRead::Step { step, context })
 }
 
-fn subagent_started(parsed: &Value) -> Option<EntryRead> {
+fn subagent_called(parsed: &Value) -> Option<EntryRead> {
+    let tool = text_at(parsed, "/tool_name")?;
+    if !SUBAGENT_TOOLS.contains(&tool.as_str()) {
+        return None;
+    }
+    let call = text_at(parsed, "/tool_use_id")?;
+    let caller = text_at(parsed, "/agent_id");
+    let kind = text_at(parsed, "/tool_input/subagent_type");
+    let description = written_at(parsed, "/tool_input/description", MAX_SUBAGENT_CHARACTERS);
+    let brief = written_at(parsed, "/tool_input/prompt", MAX_SUBAGENT_CHARACTERS);
+    Some(EntryRead::SubagentCalled {
+        call,
+        caller,
+        kind,
+        description,
+        brief,
+    })
+}
+
+fn subagent_began(parsed: &Value) -> Option<EntryRead> {
+    let agent = text_at(parsed, "/agent_id")?;
+    let kind = text_at(parsed, "/agent_type");
+    Some(EntryRead::SubagentBegan { agent, kind })
+}
+
+fn subagent_named(parsed: &Value) -> Option<EntryRead> {
     let tool = text_at(parsed, "/tool_name")?;
     if !SUBAGENT_TOOLS.contains(&tool.as_str()) {
         return None;
     }
     let agent = text_at(parsed, "/tool_response/agentId")?;
-    let description = text_at(parsed, "/tool_input/description")?;
-    Some(EntryRead::SubagentStarted { agent, description })
+    let call = text_at(parsed, "/tool_use_id");
+    let description = written_at(parsed, "/tool_input/description", MAX_SUBAGENT_CHARACTERS);
+    let brief = written_at(parsed, "/tool_input/prompt", MAX_SUBAGENT_CHARACTERS);
+    let status = text_at(parsed, "/tool_response/status");
+    let finished = status.as_deref() == Some(COMPLETED_STATUS);
+    Some(EntryRead::SubagentNamed {
+        agent,
+        call,
+        description,
+        brief,
+        finished,
+    })
+}
+
+fn subagent_ended(parsed: &Value) -> Option<EntryRead> {
+    let agent = text_at(parsed, "/agent_id")?;
+    let report = written_at(parsed, "/last_assistant_message", MAX_SUBAGENT_CHARACTERS);
+    Some(EntryRead::SubagentEnded { agent, report })
 }
 
 // The error's first line, and the next one too when the first only says the exit code: "Exit code 1: ls: no such file".
@@ -494,10 +534,10 @@ pub(super) fn read_entries(event: &str, payload: &str) -> Vec<EntryRead> {
         // logged once a tool has run, so one the user refused never shows as done
         "PostToolUse" => {
             let entry = tool_entry(&parsed);
-            let started = subagent_started(&parsed);
+            let named = subagent_named(&parsed);
             let found = found_by_app(&parsed);
             let mut entries: Vec<EntryRead> = entry.into_iter().collect();
-            entries.extend(started);
+            entries.extend(named);
             entries.extend(found.map(EntryRead::Found));
             entries
         }
@@ -505,6 +545,9 @@ pub(super) fn read_entries(event: &str, payload: &str) -> Vec<EntryRead> {
             let entry = failed_entry(&parsed);
             entry.into_iter().collect()
         }
+        "PreToolUse" => subagent_called(&parsed).into_iter().collect(),
+        "SubagentStart" => subagent_began(&parsed).into_iter().collect(),
+        "SubagentStop" => subagent_ended(&parsed).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -695,12 +738,13 @@ mod tests {
         };
         let context = StepContext {
             turn: Some("turn-b".into()),
-            subagent: true,
+            agent: Some("helper-1".into()),
         };
         for main_agent in [serde_json::json!(""), serde_json::Value::Null] {
             let payload = serde_json::json!({ "tool_name": "Bash", "agent_id": main_agent });
-            assert!(
-                !step_context(&payload).subagent,
+            assert_eq!(
+                step_context(&payload).agent,
+                None,
                 "an empty or null agent_id is the main agent"
             );
         }
@@ -800,23 +844,106 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_hand_back_is_no_step_and_a_started_subagent_is_named() {
+    fn a_subagents_call_start_name_and_end_are_each_read() {
         let handback = r#"{"tool_name":"SubagentHandback","tool_input":{}}"#;
         assert!(read_entries("PostToolUse", handback).is_empty());
 
-        let launched = serde_json::json!({
+        let call = serde_json::json!({
+            "hook_event_name": "PreToolUse",
             "tool_name": "Agent",
-            "tool_input": { "description": "Probe subagent hand-back" },
-            "tool_response": { "status": "async_launched", "agentId": "ad076c4e" },
+            "tool_use_id": "toolu_01JxFL",
+            "agent_id": "caller-1",
+            "tool_input": {
+                "description": "fg probe",
+                "prompt": "Run the bash command `echo fg-step`",
+                "subagent_type": "general-purpose",
+                "model": "haiku",
+            },
         });
-        let entries = read_entries("PostToolUse", &launched.to_string());
-        let started = EntryRead::SubagentStarted {
-            agent: "ad076c4e".into(),
-            description: "Probe subagent hand-back".into(),
+        let called = EntryRead::SubagentCalled {
+            call: "toolu_01JxFL".into(),
+            caller: Some("caller-1".into()),
+            kind: Some("general-purpose".into()),
+            description: Some("fg probe".into()),
+            brief: Some("Run the bash command `echo fg-step`".into()),
         };
-        assert_eq!(entries.len(), 2);
-        assert!(matches!(entries[0], EntryRead::Step { .. }));
-        assert_eq!(entries[1], started);
+        assert_eq!(read_entries("PreToolUse", &call.to_string()), vec![called]);
+        let main_call =
+            r#"{"tool_name":"Agent","tool_use_id":"toolu_2","tool_input":{"description":"d"}}"#;
+        let Some(EntryRead::SubagentCalled { caller, kind, .. }) =
+            one_entry("PreToolUse", main_call)
+        else {
+            panic!("a call from the main agent is read");
+        };
+        assert_eq!((caller, kind), (None, None));
+        let no_id = r#"{"tool_name":"Agent","tool_input":{"description":"d"}}"#;
+        assert!(read_entries("PreToolUse", no_id).is_empty());
+        let other_tool = r#"{"tool_name":"Bash","tool_use_id":"toolu_3","tool_input":{}}"#;
+        assert!(read_entries("PreToolUse", other_tool).is_empty());
+
+        let start = r#"{"hook_event_name":"SubagentStart","agent_id":"ac21","agent_type":"general-purpose"}"#;
+        let began = EntryRead::SubagentBegan {
+            agent: "ac21".into(),
+            kind: Some("general-purpose".into()),
+        };
+        assert_eq!(read_entries("SubagentStart", start), vec![began]);
+        assert!(read_entries("SubagentStart", r#"{"agent_type":"x"}"#).is_empty());
+
+        let named_by = |status: &str| {
+            serde_json::json!({
+                "tool_name": "Agent",
+                "tool_use_id": "toolu_01JxFL",
+                "tool_input": { "description": "fg probe", "prompt": "the brief" },
+                "tool_response": { "status": status, "agentId": "ac21" },
+            })
+            .to_string()
+        };
+        let named = |finished: bool| EntryRead::SubagentNamed {
+            agent: "ac21".into(),
+            call: Some("toolu_01JxFL".into()),
+            description: Some("fg probe".into()),
+            brief: Some("the brief".into()),
+            finished,
+        };
+        let completed = read_entries("PostToolUse", &named_by("completed"));
+        assert_eq!(completed.len(), 2);
+        assert!(matches!(completed[0], EntryRead::Step { .. }));
+        assert_eq!(completed[1], named(true));
+        let launched = read_entries("PostToolUse", &named_by("async_launched"));
+        assert_eq!(launched.len(), 2);
+        assert_eq!(launched[1], named(false));
+
+        let stop = r#"{"hook_event_name":"SubagentStop","agent_id":"ac21","agent_type":"general-purpose","last_assistant_message":"done"}"#;
+        let ended = EntryRead::SubagentEnded {
+            agent: "ac21".into(),
+            report: Some("done".into()),
+        };
+        assert_eq!(read_entries("SubagentStop", stop), vec![ended]);
+        let silent = r#"{"agent_id":"ac21"}"#;
+        let Some(EntryRead::SubagentEnded { report, .. }) = one_entry("SubagentStop", silent)
+        else {
+            panic!("a stop with no report is still an end");
+        };
+        assert_eq!(report, None);
+        let long = format!(
+            r#"{{"agent_id":"ac21","last_assistant_message":"{}"}}"#,
+            "r".repeat(MAX_SUBAGENT_CHARACTERS + 1)
+        );
+        let Some(EntryRead::SubagentEnded { report, .. }) = one_entry("SubagentStop", &long) else {
+            panic!("a long report is still read");
+        };
+        assert!(report.unwrap().ends_with(CUT_MARK));
+
+        let inside = r#"{"tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"ac21"}"#;
+        let Some(EntryRead::Step { context, .. }) = one_entry("PostToolUse", inside) else {
+            panic!("a tool inside a subagent is a step");
+        };
+        assert_eq!(context.agent.as_deref(), Some("ac21"));
+        let main = r#"{"tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":""}"#;
+        let Some(EntryRead::Step { context, .. }) = one_entry("PostToolUse", main) else {
+            panic!("a tool is a step");
+        };
+        assert_eq!(context.agent, None);
     }
 
     #[test]
