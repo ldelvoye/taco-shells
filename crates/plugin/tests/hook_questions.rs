@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -48,11 +48,13 @@ fn read_request(stream: &mut TcpStream) -> Option<String> {
                 return head.lines().next().map(String::from);
             }
         }
-        let count = stream.read(&mut buffer).ok()?;
-        if count == 0 {
-            return None;
+        let read = stream.read(&mut buffer);
+        match read {
+            Ok(0) => return None,
+            Ok(count) => received.extend_from_slice(&buffer[..count]),
+            Err(problem) if problem.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
         }
-        received.extend_from_slice(&buffer[..count]);
     }
 }
 
@@ -186,7 +188,13 @@ fn a_nudged_stop_prints_one_block_decision_and_sends_no_posts() {
     let output = run_hook(directory.path(), &stop_payload());
 
     assert_eq!(output.status_code, Some(0));
-    assert!(output.stdout.ends_with('\n'));
+    let seen = seen_routes(&routes);
+    assert!(
+        output.stdout.ends_with('\n'),
+        "printed {:?} after {:?}; the stand-in had seen {seen:?}",
+        output.stdout,
+        output.elapsed,
+    );
     assert_eq!(output.stdout.lines().count(), 1);
     let printed: Value = serde_json::from_str(&output.stdout).unwrap();
     assert_eq!(
