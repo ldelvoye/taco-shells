@@ -9,7 +9,7 @@ use futures::channel::mpsc::unbounded;
 use serde_json::Map;
 use taco_host::{ServicesOutput, ServicesPort, WindowOutput, WindowSender, WorkspacePort};
 use taco_protocol::{
-    ActivityRequest, HarnessId, RuntimeCommand, RuntimeReport, TerminalId, TerminalStart,
+    ActivityRequest, AgentMap, HarnessId, RuntimeCommand, RuntimeReport, TerminalId, TerminalStart,
     WorkspaceRequest,
 };
 use taco_services::{AgentMenuAction, AgentSetupNoticeKind, AgentSetupView, done_text};
@@ -110,7 +110,12 @@ impl Storage for Memory {
 
 impl StandIn {
     /// With `writes` set to the appearance drawn in, a setting written is applied and published as a new config.
-    pub fn start(shown: &Shown, workspace: Workspace, writes: Option<Appearance>) -> Ports {
+    pub fn start(
+        shown: &Shown,
+        workspace: Workspace,
+        map: AgentMap,
+        writes: Option<Appearance>,
+    ) -> Ports {
         let (window, outputs) = unbounded();
         let mut config = None;
         if let Some(appearance) = writes {
@@ -131,6 +136,7 @@ impl StandIn {
             window,
             config,
         });
+        stand_in.publish(WindowOutput::AgentMap(map));
         let workspace: Rc<dyn WorkspacePort> = stand_in.clone();
         let services: Rc<dyn ServicesPort> = stand_in;
         Ports {

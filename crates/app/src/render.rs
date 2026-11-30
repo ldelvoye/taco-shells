@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, AppContext, HeadlessAppContext, Keystroke, MouseButton, Pixels, PlatformInput,
-    Point, Result, ScrollDelta, ScrollEvent, point, px, size,
+    AnyWindowHandle, AppContext, HeadlessAppContext, Keystroke, MouseButton, MouseMoveEvent,
+    Pixels, PlatformInput, Point, Result, ScrollDelta, ScrollEvent, point, px, size,
 };
 use taco_settings::Appearance;
 
@@ -23,6 +23,8 @@ use crate::{WINDOW_HEIGHT, WINDOW_WIDTH};
 const HEADLESS: bool = true;
 // Images load in the background, so the frame is drawn again once they have.
 const DRAWS: usize = 3;
+// The window's timers run on a simulated clock, which a resting pointer moves on by this much.
+const REST: Duration = Duration::from_secs(1);
 
 /// Something done to the window before it is drawn, with points in window points.
 #[derive(Clone, Debug)]
@@ -38,6 +40,8 @@ pub enum Gesture {
     Wait(Duration),
     /// The wheel turned over a point, by a distance in window points: positive scrolls down.
     Scroll(Point<Pixels>, Pixels),
+    /// The pointer moved to a point with no button held, and rested there long enough for a tooltip.
+    Hover(Point<Pixels>),
 }
 
 /// Writes the window, drawn from `fixture` in `appearance` after `gestures`, to a PNG at `out`.
@@ -67,7 +71,7 @@ pub fn render_png(
     }
     let image_size = size(px(window_width), px(WINDOW_HEIGHT));
     let window = cx.open_window(image_size, |_, cx| {
-        let workspace = fixture.workspace(panel);
+        let (workspace, map) = fixture.workspace(panel);
         let drawn = workspace.drawn();
         let shown = fixture.shown(drawn);
         let look = Look::new(appearance);
@@ -75,7 +79,7 @@ pub fn render_png(
         if fixture.applies_writes() {
             writes = Some(appearance);
         }
-        let ports = StandIn::start(&shown, workspace, writes);
+        let ports = StandIn::start(&shown, workspace, map, writes);
         let lights = TrafficLights::StandIns;
         cx.new(|cx| WindowView::new(shown, look, lights, ports, cx))
     })?;
@@ -140,6 +144,15 @@ fn play(cx: &mut HeadlessAppContext, window: AnyWindowHandle, gesture: &Gesture)
                 ..Default::default()
             };
             send(cx, window, PlatformInput::Scroll(scrolled))?;
+            draw(cx, window)
+        }
+        Gesture::Hover(at) => {
+            let moved = MouseMoveEvent {
+                position: *at,
+                ..Default::default()
+            };
+            send(cx, window, PlatformInput::MouseMove(moved))?;
+            cx.advance_clock(REST);
             draw(cx, window)
         }
     }
