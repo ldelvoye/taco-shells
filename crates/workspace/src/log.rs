@@ -117,7 +117,7 @@ impl Log {
     // A step joins the open stretch, or opens one. The exception is a subagent's step that arrives once its turn's
     // stretch is closed or another turn has begun: it joins its own turn's last stretch, so it folds under that note.
     fn stretch_for(&mut self, context: &StepContext) -> u64 {
-        if context.subagent
+        if context.agent.is_some()
             && let Some(turn) = &context.turn
         {
             let its_turn_is_open = self.open_stretch.is_some() && self.turn.as_ref() == Some(turn);
@@ -335,9 +335,13 @@ mod tests {
     }
 
     fn in_turn(id: &str, subagent: bool) -> StepContext {
+        let mut agent = None;
+        if subagent {
+            agent = Some(String::from("helper-1"));
+        }
         StepContext {
             turn: turn(id),
-            subagent,
+            agent,
         }
     }
 

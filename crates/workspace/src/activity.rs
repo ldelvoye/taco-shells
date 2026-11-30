@@ -225,10 +225,18 @@ impl Activity {
                     log.append_message_in(from, text, turn, now_ms)
                 });
             }
-            EntryRead::SubagentStarted { agent, description } => {
+            EntryRead::SubagentNamed {
+                agent,
+                description: Some(description),
+                ..
+            } => {
                 let started = self.subagents.entry(terminal.clone()).or_default();
                 started.insert(agent, description);
             }
+            EntryRead::SubagentNamed { .. }
+            | EntryRead::SubagentCalled { .. }
+            | EntryRead::SubagentBegan { .. }
+            | EntryRead::SubagentEnded { .. } => {}
             EntryRead::SubagentReport { agent, text, turn } => {
                 let description = self.subagent_description(terminal, agent);
                 let from = Peer {

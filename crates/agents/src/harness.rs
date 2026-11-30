@@ -3,11 +3,12 @@ use taco_protocol::{AgentSignal, HarnessId, Peer, PrState, SharedTarget, StartSo
 /// A version as major, minor and patch: (2, 1, 280).
 pub type Version = (u32, u32, u32);
 
-/// Where a step was taken: the agent's turn, by its id, and whether one of the agent's subagents took it.
+/// Where a step was taken: the agent's turn, by its id, and the subagent that took it, if one did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StepContext {
     pub turn: Option<String>,
-    pub subagent: bool,
+    /// The id of the subagent that took the step; none for the terminal's own agent.
+    pub agent: Option<String>,
 }
 
 /// What a hook's payload adds to Agent Activity.
@@ -60,10 +61,31 @@ pub enum EntryRead {
         failed: bool,
         turn: Option<String>,
     },
-    /// A background subagent the agent started; it names the subagent's later report and is not logged.
-    SubagentStarted {
+    /// An agent called for a subagent; `caller` is the calling subagent's id, none for the terminal's own agent.
+    SubagentCalled {
+        call: String,
+        caller: Option<String>,
+        kind: Option<String>,
+        description: Option<String>,
+        brief: Option<String>,
+    },
+    /// A subagent began, before anything says which call it answers.
+    SubagentBegan {
         agent: String,
-        description: String,
+        kind: Option<String>,
+    },
+    /// A call's answer named its subagent; `finished` is true when the subagent had already finished.
+    SubagentNamed {
+        agent: String,
+        call: Option<String>,
+        description: Option<String>,
+        brief: Option<String>,
+        finished: bool,
+    },
+    /// A subagent ended, with the report it handed back.
+    SubagentEnded {
+        agent: String,
+        report: Option<String>,
     },
 }
 
