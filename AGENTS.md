@@ -52,7 +52,7 @@ Two processes live as long as the app: the app itself (`taco-shells`) and the ru
 
 ## What must not change by accident
 
-- **The stored files.** `workspace.json`, each terminal's `activity/<id>.jsonl` and its `<id>.state.json` are protocol types written as they are, so renaming a variant or a field is a format change. The golden tests in `crates/workspace` hold each one: `a_save_this_build_wrote_reads_back_whole_and_writes_the_same_text` (`save.rs`), `a_log_this_build_wrote_reads_back_whole_and_writes_the_same_lines` (`log.rs`) and `a_state_file_this_build_wrote_reads_back_whole…` (`board.rs`). A pull request that changes one changes its golden text on purpose and says so.
+- **The stored files.** `workspace.json`, `agent-map.json`, each terminal's `activity/<id>.jsonl` and its `<id>.state.json` are protocol types written as they are, so renaming a variant or a field is a format change. The golden tests in `crates/workspace` hold each one: `a_save_this_build_wrote_reads_back_whole_and_writes_the_same_text` (`save.rs`), `a_saved_map_reads_back_and_what_was_running_is_stopped` (`agent_map.rs`), `a_log_this_build_wrote_reads_back_whole_and_writes_the_same_lines` (`log.rs`) and `a_state_file_this_build_wrote_reads_back_whole…` (`board.rs`). A pull request that changes one changes its golden text on purpose and says so.
 - **The hook wire.** `crates/services/tests/hook_contract.rs` pins what the plugin posts and what the listener reads. Any field added to the contract must be optional with a default, because a shell opened before an update keeps running the plugin it started with.
 - **The app-to-runtime wire** needs no versioning: both programs come from one bundle, and the runtime ends with the app.
 
@@ -98,7 +98,8 @@ Keys go through `key_route::route`, one pure function that decides whether a sho
 The window keeps its view state in `window/`, one file per part, each holding that part's state struct and its methods on `WindowView`:
 - `settings_state.rs` (`SettingsState`): the typed fields, and what was written or refused.
 - `shortcuts_state.rs` (`ShortcutsState`): the search, and the shortcut being set.
-- `activity_state.rs` (`ActivityState`): the log, what is unfolded, and the thing opened in the middle.
+- `activity_state.rs` (`ActivityState`): the log, what is unfolded, the thing opened in the middle, and the last agent map the workspace sent.
+- `map_state.rs` (`MapState`): the agent map's layout, a camera for the pinned map and one for the full view, and the subagent the log is narrowed to.
 - `pages.rs` (`PagesState`).
 - `keyboard.rs` (`KeyboardState`): the window's focus, and the flags a part sets to ask for the keyboard, which `show_terminals` reads on the next frame.
 - `arrangement.rs` (`ArrangementState`): drags, resizes, the slot and the popup.
@@ -117,9 +118,13 @@ Small parts drawn in several places have one copy each:
 
 Agent Activity groups an agent's steps into stretches, each named by the `seq` of its first step. Only the agent's note closes a stretch and takes its steps. A new turn (a new or missing `prompt_id`) or a new session id ends one with no note, and a compaction keeps it, since the session id is the same. A subagent's step that arrives late joins its own turn's last stretch.
 
-Each terminal keeps `activity/<id>.jsonl` and `<id>.state.json`, and the save is `workspace.json`. All three are mode 0600 and replaced by writing a temporary file and renaming it. A quit or a runtime death freezes the workspace, which keeps every log for the next launch; closing a terminal deletes its log and state file.
+Each terminal keeps `activity/<id>.jsonl` and `<id>.state.json`, the save is `workspace.json`, and the agent map is `agent-map.json`. All four are mode 0600 and replaced by writing a temporary file and renaming it. A quit or a runtime death freezes the workspace, which keeps every log and the map for the next launch; closing a terminal deletes its log and state file and takes it off the map.
 
-The three files hold protocol types written as they are. The golden tests in `log.rs`, `board.rs` and `save.rs` must still read back, so a pull request that changes one changes its golden text on purpose and says so.
+The four files hold protocol types written as they are. The golden tests in `log.rs`, `board.rs`, `save.rs` and `agent_map.rs` must still read back, so a pull request that changes one changes its golden text on purpose and says so.
+
+**The agent map** is one graph for the whole workspace (`crates/workspace/src/agent_map.rs`): each terminal's subagents, and the messages between agents. It is built from hook reads alone, so the agent has no say in it. A subagent is known from four events: its `Agent` call starting (`PreToolUse`, which carries the description and the brief), `SubagentStart`, `SubagentStop` (which carries its report) and the call finishing (`PostToolUse`, which pairs the subagent's id with its call for certain). `SubagentStart` names no call, so the workspace gives a starting subagent the oldest unclaimed call of its kind, and the finished call corrects a wrong guess. A message is tied to two terminals by matching the text one sent with the text another received, since neither hook names a terminal. The map is sent to the window whole on its own output, on every change, and saved when its shape changes, not on every subagent step. A shell opened before an update that adds hook events keeps its old plugin, so its subagents appear only when their call finishes.
+
+The window draws it from `crates/app/src/agent_map/`: `layout.rs` is a small force layout with no gpui in it, `scene.rs` turns the map and the layout's positions into boxes, dots on arcs, lines and badges, `camera.rs` maps that to the screen, and `view.rs` draws it, lines on a `canvas` and everything else as elements. `cargo run -p taco-app --features render --example render -- agentmap light <out.png>` draws it to an image with no window on screen, and takes gestures (`click:`, `drag:`, `scroll:`, `hover:`, `key:`).
 
 ## Agent Activity setup and the updater
 
