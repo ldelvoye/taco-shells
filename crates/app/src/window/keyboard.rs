@@ -34,7 +34,7 @@ impl WindowView {
             capturing: self.shortcuts.capture.is_some(),
             popup_open: self.arrangement.popup.is_some(),
             page_open: !self.pages.open.is_empty(),
-            thing_open: self.activity.opened.is_some(),
+            thing_open: self.activity.opened.is_some() || self.map.full_open,
             terminal_on_screen: self.attached.on_screen.is_some(),
         };
         let chord = chord_of(&event.keystroke);
@@ -49,7 +49,13 @@ impl WindowView {
             Route::PassOn => return false,
             Route::Swallow => {}
             Route::MovePages(page_move) => self.move_pages(page_move, cx),
-            Route::CloseOpened => self.close_opened(cx),
+            Route::CloseOpened => {
+                if self.map.full_open {
+                    self.close_full_map(cx);
+                } else {
+                    self.close_opened(cx);
+                }
+            }
             Route::CloseThenRun(command) => {
                 self.close_pages(cx);
                 self.run(command, cx);

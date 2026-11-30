@@ -9,9 +9,7 @@ use gpui::{
     ParentElement, Pixels, Render, Size, Styled, Task, Window, div, px,
 };
 use taco_host::{ServicesOutput, ServicesPort, WindowOutput, WorkspacePort};
-use taco_protocol::{
-    ActivityEvent, AgentMap, DrawnState, TabGroupId, TerminalId, WorkspaceRequest,
-};
+use taco_protocol::{ActivityEvent, DrawnState, TabGroupId, TerminalId, WorkspaceRequest};
 use taco_rules::{drop_mark_for, selected_terminal, slot_line_for};
 use taco_services::AgentSetupView;
 use taco_settings::{Binding, Settings, UnreadSettings, palette_for};
@@ -36,6 +34,7 @@ mod activity_state;
 mod arrangement;
 mod keyboard;
 mod layout;
+mod map_state;
 mod pages;
 mod settings_state;
 mod shortcuts_state;
@@ -43,6 +42,8 @@ mod shortcuts_state;
 use activity_state::ActivityState;
 use arrangement::ArrangementState;
 use keyboard::KeyboardState;
+pub(crate) use map_state::MapPlace;
+use map_state::MapState;
 use pages::PagesState;
 use settings_state::{SettingsState, settings_fields};
 use shortcuts_state::{ShortcutsState, search_field};
@@ -75,6 +76,7 @@ pub struct WindowView {
     port: Rc<dyn WorkspacePort>,
     services: Rc<dyn ServicesPort>,
     activity: ActivityState,
+    map: MapState,
     ahead: Option<Ahead>,
     /// The number of this window's last focus move.
     last_move: u64,
@@ -164,7 +166,7 @@ impl WindowView {
         };
         let activity = ActivityState {
             log: ActivityLog::default(),
-            map: AgentMap::default(),
+            map: Rc::default(),
             folds_open: HashSet::new(),
             texts_open: HashSet::new(),
             shared_all_shown: false,
@@ -208,6 +210,7 @@ impl WindowView {
             port,
             services,
             activity,
+            map: MapState::new(),
             ahead: None,
             last_move,
             arrangement,
@@ -254,7 +257,7 @@ impl WindowView {
                 cx.notify();
             }
             WindowOutput::AgentMap(map) => {
-                self.activity.map = map;
+                self.receive_map(map);
                 cx.notify();
             }
             WindowOutput::Services(output) => self.services_said(output, cx),
@@ -422,6 +425,9 @@ impl Render for WindowView {
         self.ahead = kept;
         // Rendering is the one place the drawn selection is final, whether it came from the workspace or a move ahead of it.
         self.watch_activity(&drawn);
+        if self.sync_map(&drawn, now, reduce_motion) {
+            window.request_animation_frame();
+        }
         self.close_opened_elsewhere(&drawn);
         // Once no drag is under way, there is nothing to mark and no panel on the move.
         if !cx.has_active_drag() {
