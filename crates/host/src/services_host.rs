@@ -23,7 +23,7 @@ use crate::ports::{ServicesOutput, WindowOutput, WindowSender};
 use crate::runtime_client::RuntimeClient;
 use crate::supervised::spawn_supervised;
 use crate::terminal_settings::send_terminal_settings;
-use crate::workspace_host::WorkspaceHost;
+use crate::workspace_host::{SessionRef, WorkspaceHost};
 
 const PORTS_TAKEN: &str = "Every focus port is taken, so agents' hooks cannot reach this app.";
 const ROUTE_NOT_STARTED: &str =
@@ -74,7 +74,7 @@ pub struct ServicesHost {
 
 struct Inner {
     commands: Sender<ServicesCommand>,
-    ended: Slot<Receiver<()>>,
+    ended: Receiver<()>,
     store: Arc<Slot<ConfigStore>>,
     writer: Arc<Slot<ConfigWriter>>,
     listener: Slot<HookListener>,
@@ -302,23 +302,24 @@ fn ask_workspace(
     else {
         return;
     };
-    let harness = harness.clone();
-    let session_id = session_id.clone();
+    let session = SessionRef {
+        terminal,
+        harness: harness.clone(),
+        session_id: session_id.clone(),
+    };
     let reply = question.reply.clone();
     let work = match &question.kind {
         QuestionKind::Context { source } => {
             let source = source.clone();
-            let answered = workspace.session_context(terminal, harness, session_id, source);
+            let answered = workspace.session_context(session, source);
             Some(context_work(answered, reply))
         }
         QuestionKind::Stop => {
             let asker = workspace.clone();
-            let asked_terminal = terminal.clone();
-            let asked_harness = harness.clone();
-            let asked_session = session_id.clone();
-            let request = move || asker.stop_nudge(asked_terminal, asked_harness, asked_session);
+            let asked = session.clone();
+            let request = move || asker.stop_nudge(asked);
             let recorder = workspace.clone();
-            let record = move || recorder.asked_for_note(terminal, harness, session_id);
+            let record = move || recorder.asked_for_note(session);
             stop_work(notes_on, reply, request, record)
         }
     };
@@ -613,7 +614,7 @@ impl ServicesHost {
 
         let inner = Inner {
             commands,
-            ended: Mutex::new(Some(ended)),
+            ended,
             store,
             writer,
             listener: Mutex::new(Some(listener)),
@@ -681,12 +682,9 @@ impl ServicesHost {
             listener.stop();
         }
         self.post(ServicesCommand::Stop);
-        let ended = taken(&self.inner.ended);
-        if let Some(ended) = ended {
-            let waited = ended.recv_timeout(SERVICES_PATIENCE);
-            if let Err(RecvTimeoutError::Timeout) = waited {
-                eprintln!("the services thread had not stopped; stopping the rest anyway");
-            }
+        let waited = self.inner.ended.recv_timeout(SERVICES_PATIENCE);
+        if let Err(RecvTimeoutError::Timeout) = waited {
+            eprintln!("the services thread had not stopped; stopping the rest anyway");
         }
         let writer = taken(&self.inner.writer);
         if let Some(writer) = writer {
@@ -763,7 +761,7 @@ mod tests {
         });
         let inner = Inner {
             commands,
-            ended: Mutex::new(Some(ended)),
+            ended,
             store,
             writer,
             listener: Mutex::new(None),

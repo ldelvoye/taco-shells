@@ -25,6 +25,14 @@ pub trait RuntimeCommands: Send + 'static {
     fn send(&self, command: RuntimeCommand);
 }
 
+/// An agent session and the terminal it runs in.
+#[derive(Clone, Debug)]
+pub(crate) struct SessionRef {
+    pub(crate) terminal: TerminalId,
+    pub(crate) harness: HarnessId,
+    pub(crate) session_id: String,
+}
+
 enum Input {
     Request {
         request: WorkspaceRequest,
@@ -35,23 +43,15 @@ enum Input {
     RuntimeDied(String),
     Hook(HookEvent),
     SessionContext {
-        terminal: TerminalId,
-        harness: HarnessId,
-        session_id: String,
+        session: SessionRef,
         source: String,
         answer: mpsc::Sender<Option<String>>,
     },
     StopNudge {
-        terminal: TerminalId,
-        harness: HarnessId,
-        session_id: String,
+        session: SessionRef,
         answer: mpsc::Sender<Option<String>>,
     },
-    AskedForNote {
-        terminal: TerminalId,
-        harness: HarnessId,
-        session_id: String,
-    },
+    AskedForNote(SessionRef),
     /// Answered once the save file is written.
     FreezeAndFlush(Sender<()>),
 }
@@ -119,18 +119,14 @@ impl WorkspaceHost {
 
     /// What a session starting in `terminal` is handed back, answered after every input sent before it: Some only
     /// after a compaction, whose `source` is Claude Code's "compact".
-    pub fn session_context(
+    pub(crate) fn session_context(
         &self,
-        terminal: TerminalId,
-        harness: HarnessId,
-        session_id: String,
+        session: SessionRef,
         source: String,
     ) -> mpsc::Receiver<Option<String>> {
         let (answer, answered) = mpsc::channel();
         self.put(Input::SessionContext {
-            terminal,
-            harness,
-            session_id,
+            session,
             source,
             answer,
         });
@@ -138,29 +134,15 @@ impl WorkspaceHost {
     }
 
     /// The ask for a note an agent is about to stop without, or none; answered after every input sent before it.
-    pub fn stop_nudge(
-        &self,
-        terminal: TerminalId,
-        harness: HarnessId,
-        session_id: String,
-    ) -> mpsc::Receiver<Option<String>> {
+    pub(crate) fn stop_nudge(&self, session: SessionRef) -> mpsc::Receiver<Option<String>> {
         let (answer, answered) = mpsc::channel();
-        self.put(Input::StopNudge {
-            terminal,
-            harness,
-            session_id,
-            answer,
-        });
+        self.put(Input::StopNudge { session, answer });
         answered
     }
 
     /// Records in the log that the agent was asked for a note; called only once the ask has reached it.
-    pub fn asked_for_note(&self, terminal: TerminalId, harness: HarnessId, session_id: String) {
-        self.put(Input::AskedForNote {
-            terminal,
-            harness,
-            session_id,
-        });
+    pub(crate) fn asked_for_note(&self, session: SessionRef) {
+        self.put(Input::AskedForNote(session));
     }
 
     /// `freeze`, then `flush`; blocks the caller until the save file is written, behind every input sent before it. Called once, at quit, before the runtime is stopped.
@@ -325,33 +307,33 @@ fn run(
             Input::RuntimeDied(reason) => workspace.runtime_died(&reason, now),
             Input::Hook(event) => workspace.hook(event, now),
             Input::SessionContext {
-                terminal,
-                harness,
-                session_id,
+                session,
                 source,
                 answer,
             } => {
-                let (context, outputs) =
-                    workspace.session_context(&terminal, &harness, &session_id, &source, now);
+                let (context, outputs) = workspace.session_context(
+                    &session.terminal,
+                    &session.harness,
+                    &session.session_id,
+                    &source,
+                    now,
+                );
                 // the asker may have stopped waiting, and then nobody needs the answer
                 let _ = answer.send(context);
                 outputs
             }
-            Input::StopNudge {
-                terminal,
-                harness,
-                session_id,
-                answer,
-            } => {
-                let nudge = workspace.stop_nudge(&terminal, &harness, &session_id);
+            Input::StopNudge { session, answer } => {
+                let nudge =
+                    workspace.stop_nudge(&session.terminal, &session.harness, &session.session_id);
                 let _ = answer.send(nudge);
                 Vec::new()
             }
-            Input::AskedForNote {
-                terminal,
-                harness,
-                session_id,
-            } => workspace.asked_for_note(&terminal, &harness, &session_id, now),
+            Input::AskedForNote(session) => workspace.asked_for_note(
+                &session.terminal,
+                &session.harness,
+                &session.session_id,
+                now,
+            ),
             Input::FreezeAndFlush(done) => {
                 workspace.freeze();
                 workspace.flush(now);
@@ -376,7 +358,7 @@ mod tests {
     };
     use taco_workspace::{Options, Storage};
 
-    use super::{RuntimeCommands, WorkspaceHost, new_terminal_id};
+    use super::{RuntimeCommands, SessionRef, WorkspaceHost, new_terminal_id};
     use crate::ports::{WindowOutput, WorkspacePort};
 
     #[derive(Clone, Default)]
@@ -489,12 +471,12 @@ mod tests {
         });
 
         let wait = Duration::from_secs(5);
-        let answered = host.session_context(
-            terminal.clone(),
-            claude.clone(),
-            session.clone(),
-            "compact".into(),
-        );
+        let asking = SessionRef {
+            terminal: terminal.clone(),
+            harness: claude.clone(),
+            session_id: session.clone(),
+        };
+        let answered = host.session_context(asking.clone(), "compact".into());
         // Some only once the note's hook, sent before it, has made the session known.
         let context = answered.recv_timeout(wait).unwrap();
         assert!(
@@ -502,7 +484,11 @@ mod tests {
             "the note sent before it is in the answer"
         );
         let unknown = TerminalId("gone".into());
-        let nothing = host.stop_nudge(unknown, claude.clone(), session.clone());
+        let elsewhere = SessionRef {
+            terminal: unknown,
+            ..asking.clone()
+        };
+        let nothing = host.stop_nudge(elsewhere);
         assert_eq!(
             nothing.recv_timeout(wait).unwrap(),
             None,
@@ -519,11 +505,11 @@ mod tests {
                 payload: edit.to_string(),
             },
         });
-        let asked = host.stop_nudge(terminal.clone(), claude.clone(), session.clone());
+        let asked = host.stop_nudge(asking.clone());
         // Some only with an edit to ask about, so only once the edit sent before it is in.
         let nudge = asked.recv_timeout(wait).unwrap();
         assert!(nudge.is_some(), "the edit sent before it is in the answer");
-        host.asked_for_note(terminal.clone(), claude, session);
+        host.asked_for_note(asking);
         host.activity(ActivityRequest::Watch {
             terminal: Some(terminal),
         });
@@ -610,7 +596,12 @@ mod tests {
         let wait = Duration::from_secs(5);
         let terminal = TerminalId("any".into());
         let claude = HarnessId("claude".into());
-        let nudge = host.stop_nudge(terminal, claude, "session".into());
+        let session = SessionRef {
+            terminal,
+            harness: claude,
+            session_id: "session".into(),
+        };
+        let nudge = host.stop_nudge(session);
         assert_eq!(nudge.recv_timeout(wait).unwrap(), None);
         assert_eq!(saves.load(Ordering::SeqCst), 1);
     }

@@ -26,12 +26,3 @@ The redesign of the window is built: a strip of icons, panels that move to the l
 
 - Release page at `tacoshells.dev`: a page whose job is to get someone who has never heard of Taco Shells to a working install. It leads with what the app does and the install command from the README in a box with a copy button, and has no download button: a build downloaded in a browser reports as damaged. The page is written and lives in its own repository, `ldelvoye/tacoshells.dev`, and the domain is bought. It is not deployed yet.
 - A more durable way to release, before there are users to strand. A version is made stable by hand, from a Mac that holds the things a release needs. Update signing rests on one private key file: if it is lost with no copy, no later update can be signed for the installs already out there, and each of them has to be reinstalled by hand to take a new key. Find out what would make that survivable and less tied to one machine. Things to weigh: a spare key whose public half ships in the app before 1.0, a key per machine, Apple's Developer ID signing and notarisation, checking the first install as well as updates (the install script comes from the same release as the zip it fetches, so checking one against the other proves little), and whether promotion can move off a laptop without letting a stolen token publish an update the app accepts.
-
-# Code
-
-Small cleanups the rewrite's last round left, none of them a change in behavior:
-
-- `crates/host` works out the bundle's layout itself in `services_host.rs` (where the plugin program sits beside the app's own), which repeats what `crates/services` and `crates/identity` already know.
-- The terminal, harness and session id travel together as three values through `services_host.rs` and `workspace_host.rs`; one type would carry them.
-- Two mechanisms serve a single case and could be plainer: the window's `Awaited`, an enum with one variant behind a counter and a map, and the remaining `Mutex<Option<T>>` slots in the services host.
-- `TerminalEvent` has no `id()`, so callers match on every variant to find which terminal an event is about.
