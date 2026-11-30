@@ -9,7 +9,9 @@ use gpui::{
     ParentElement, Pixels, Render, Size, Styled, Task, Window, div, px,
 };
 use taco_host::{ServicesOutput, ServicesPort, WindowOutput, WorkspacePort};
-use taco_protocol::{ActivityEvent, DrawnState, TabGroupId, TerminalId, WorkspaceRequest};
+use taco_protocol::{
+    ActivityEvent, AgentMap, DrawnState, TabGroupId, TerminalId, WorkspaceRequest,
+};
 use taco_rules::{drop_mark_for, selected_terminal, slot_line_for};
 use taco_services::AgentSetupView;
 use taco_settings::{Binding, Settings, UnreadSettings, palette_for};
@@ -162,6 +164,7 @@ impl WindowView {
         };
         let activity = ActivityState {
             log: ActivityLog::default(),
+            map: AgentMap::default(),
             folds_open: HashSet::new(),
             texts_open: HashSet::new(),
             shared_all_shown: false,
@@ -248,6 +251,10 @@ impl WindowView {
             }
             WindowOutput::Activity(event) => {
                 self.activity.log.apply(event);
+                cx.notify();
+            }
+            WindowOutput::AgentMap(map) => {
+                self.activity.map = map;
                 cx.notify();
             }
             WindowOutput::Services(output) => self.services_said(output, cx),

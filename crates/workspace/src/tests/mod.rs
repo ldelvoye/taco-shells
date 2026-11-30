@@ -23,6 +23,7 @@ struct Disk {
     failing: Arc<Mutex<bool>>,
     logs: Arc<Mutex<BTreeMap<TerminalId, Vec<String>>>>,
     states: Arc<Mutex<BTreeMap<TerminalId, String>>>,
+    agent_map: Arc<Mutex<Option<String>>>,
 }
 
 impl Disk {
@@ -118,6 +119,18 @@ impl Storage for Disk {
             }
         }
         terminals
+    }
+
+    fn read_agent_map(&self) -> Option<String> {
+        self.agent_map.lock().unwrap().clone()
+    }
+
+    fn write_agent_map(&mut self, text: &str) -> bool {
+        if *self.failing.lock().unwrap() {
+            return false;
+        }
+        *self.agent_map.lock().unwrap() = Some(text.to_string());
+        true
     }
 }
 

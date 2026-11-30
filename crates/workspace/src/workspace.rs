@@ -14,6 +14,7 @@ use taco_rules::{
 };
 
 use crate::activity::Activity;
+use crate::agent_map::{AgentMaps, Change};
 use crate::outbound::Outbound;
 use crate::rows::{
     AgentRows, Signalled, apply_idle_title, apply_on_screen, apply_question, apply_signal,
@@ -58,6 +59,7 @@ pub struct Workspace {
     save: SaveScheduler,
     frozen: bool,
     activity: Activity,
+    agent_map: AgentMaps,
 }
 
 fn agent_labels() -> BTreeMap<HarnessId, AgentLabel> {
@@ -115,12 +117,15 @@ impl Workspace {
             save: SaveScheduler::default(),
             frozen: false,
             activity: Activity::default(),
+            agent_map: AgentMaps::default(),
         }
     }
 
     /// Reopens the saved terminals, or opens a first one. Called once, after the app can carry what comes out.
     pub fn start(&mut self, now_ms: u64) -> Vec<Outbound> {
         let mut out = Vec::new();
+        let saved_map = self.options.storage.read_agent_map();
+        self.agent_map = AgentMaps::from_saved(saved_map.as_deref());
         let mut saved = None;
         if self.options.restore_on_launch
             && let Some(text) = self.options.storage.read_save()
@@ -138,8 +143,10 @@ impl Workspace {
         let rows_are_known = restored || !self.options.restore_on_launch;
         if rows_are_known {
             self.drop_orphan_logs();
+            self.drop_orphan_agents();
         }
         self.finish(now_ms, &mut out);
+        out.push(Outbound::AgentMap(self.agent_map.shown()));
         out
     }
 
@@ -225,7 +232,7 @@ impl Workspace {
                     self.directories.insert(id, directory);
                 }
             }
-            RuntimeReport::Exited { id, .. } => self.terminal_exited(&id),
+            RuntimeReport::Exited { id, .. } => self.terminal_exited(&id, &mut out),
             RuntimeReport::Titled { id, title } => self.titled(&id, title, now_ms),
             RuntimeReport::Submitted { .. } | RuntimeReport::Answer { .. } => {}
         }
@@ -350,7 +357,7 @@ impl Workspace {
         self.problem = Some(runtime_problem(reason));
         let open = self.open_terminals();
         for terminal in &open {
-            self.terminal_exited(terminal);
+            self.terminal_exited(terminal, &mut out);
         }
         self.finish(now_ms, &mut out);
         out
@@ -554,10 +561,14 @@ impl Workspace {
         accepted(None)
     }
 
-    fn terminal_exited(&mut self, terminal: &TerminalId) {
+    fn terminal_exited(&mut self, terminal: &TerminalId, out: &mut Vec<Outbound>) {
         let storage = self.options.storage.as_mut();
         self.activity
             .terminal_exited(storage, terminal, self.frozen);
+        if !self.frozen {
+            let change = self.agent_map.terminal_closed(terminal);
+            self.publish_agent_map(change, out);
+        }
         self.started.remove(terminal);
         self.sessions.forget(terminal);
         self.directories.remove(terminal);
@@ -658,6 +669,11 @@ impl Workspace {
                     signal = AgentSignal::Resume;
                 }
                 self.signal(terminal, &harness, &session_id, signal, now_ms);
+                let replaced = session_before.is_some_and(|before| before != session_id.as_str());
+                if replaced {
+                    let change = self.agent_map.session_ended(terminal, now_ms);
+                    self.publish_agent_map(change, out);
+                }
             }
             HookCall::AgentEnd {
                 harness,
@@ -665,6 +681,8 @@ impl Workspace {
             } => {
                 self.sessions.record_end(terminal, &harness, &session_id);
                 self.signal(terminal, &harness, &session_id, AgentSignal::End, now_ms);
+                let change = self.agent_map.session_ended(terminal, now_ms);
+                self.publish_agent_map(change, out);
             }
             HookCall::AgentState {
                 harness,
@@ -687,7 +705,10 @@ impl Workspace {
                 }
                 let reads = agent.entries_of(&event, &payload);
                 let current_session = self.current_session(terminal);
+                let mut change = Change::None;
                 for read in reads {
+                    let seen = self.agent_map.read(terminal, &read, now_ms);
+                    change = change.max(seen);
                     let storage = self.options.storage.as_mut();
                     let logged = self.activity.read_into_activity(
                         storage,
@@ -699,6 +720,7 @@ impl Workspace {
                     );
                     out.extend(logged);
                 }
+                self.publish_agent_map(change, out);
             }
         }
     }
@@ -707,6 +729,32 @@ impl Workspace {
         let held = self.open_terminals();
         let storage = self.options.storage.as_mut();
         self.activity.drop_orphan_logs(storage, &held);
+    }
+
+    fn drop_orphan_agents(&mut self) {
+        let open = self.open_terminals();
+        let held: BTreeSet<TerminalId> = open.into_iter().collect();
+        let change = self.agent_map.keep_only(&held);
+        if change == Change::Shaped {
+            self.save_agent_map();
+        }
+    }
+
+    fn save_agent_map(&mut self) {
+        let Some(text) = self.agent_map.saved_text() else {
+            return;
+        };
+        self.options.storage.write_agent_map(&text);
+    }
+
+    fn publish_agent_map(&mut self, change: Change, out: &mut Vec<Outbound>) {
+        if change == Change::None {
+            return;
+        }
+        if change == Change::Shaped {
+            self.save_agent_map();
+        }
+        out.push(Outbound::AgentMap(self.agent_map.shown()));
     }
 
     // Every input ends here: what follows from the selection, and a publish only when the state changed.
