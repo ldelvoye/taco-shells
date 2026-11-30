@@ -1,7 +1,7 @@
 use jsonc_parser::cst::CstObject;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HookEdit {
+pub enum PluginDirsEdit {
     Changed(String),
     Unchanged,
     Refused(String),
