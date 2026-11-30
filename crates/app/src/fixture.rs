@@ -6,9 +6,10 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use taco_agents::{HarnessSetup, activity_tool_prefix, reduced_payload};
+use taco_host::WindowOutput;
 use taco_protocol::{
-    AgentSignal, DrawnState, HarnessId, HookCall, HookEvent, Panel, Peer, RequestReply, RowState,
-    RuntimeReport, TabGroupId, TerminalId, WorkspaceRequest,
+    AgentMap, AgentSignal, DrawnState, HarnessId, HookCall, HookEvent, Panel, Peer, RequestReply,
+    RowState, RuntimeReport, TabGroupId, TerminalId, WorkspaceRequest,
 };
 use taco_services::{
     AgentMenuAction, AgentSetupNotice, AgentSetupNoticeKind, AgentSetupView, changed_file_text,
@@ -168,6 +169,87 @@ const DONE_LOG: [FixtureEntry; 3] = [
     entry(52, "Edit", "tests/sentry/test_retry.py"),
 ];
 
+const PRE_TOOL_USE: &str = "PreToolUse";
+const SUBAGENT_START: &str = "SubagentStart";
+const SUBAGENT_STOP: &str = "SubagentStop";
+const AGENT_TOOL: &str = "Agent";
+const GENERAL_PURPOSE: &str = "general-purpose";
+const COMPLETED: &str = "completed";
+const LONE_CALLED: u64 = 34;
+const LONE_ENDED: u64 = 31;
+const BATCH_CALLED: u64 = 20;
+const BATCH_STEPPED: u64 = 18;
+const REVIEW_NAME: &str = "review-pr";
+const REVIEW_ADDRESS: &str = "uds:/tmp/cc-socks/5120.sock";
+const LOCK_NAME: &str = "lock-rework";
+const LOCK_ADDRESS: &str = "uds:/tmp/cc-socks/4411.sock";
+const OUTSIDE_NAME: &str = "code-x";
+const OUTSIDE_ADDRESS: &str = "uds:/tmp/cc-socks/7731.sock";
+const REVIEW_ASK: &str = "Can you check the retry change in the lock rework before I push it?";
+const REVIEW_REPLY: &str =
+    "Looked at it: the backoff is right, but the test still sleeps for real. Mock the clock.";
+const OUTSIDE_MESSAGE: &str = "The flaky retry test is quarantined on CI now; it is yours to fix.";
+
+const LONE_SUBAGENT: FixtureSubagent = FixtureSubagent {
+    agent: "a1f0c2",
+    call: "toolu_lone",
+    description: "Fix the retry helper",
+    report: Some(
+        "The retry helper now backs off from 50 ms and stops after five tries; its tests pass.",
+    ),
+    steps: &[
+        ("Read", "src/sentry/utils/retry.py"),
+        ("Edit", "src/sentry/utils/retry.py"),
+    ],
+};
+
+const REVIEWERS: [FixtureSubagent; 6] = [
+    reviewer(
+        "a2b101",
+        "comprehension-a review",
+        Some("The change reads clearly."),
+    ),
+    reviewer(
+        "a2b102",
+        "comprehension-b review",
+        Some("One name is unclear: held."),
+    ),
+    reviewer(
+        "a2b103",
+        "code-quality review",
+        Some("Two fused expressions to split."),
+    ),
+    reviewer(
+        "a2b104",
+        "comments review",
+        Some("One comment narrates history."),
+    ),
+    reviewer(
+        "a2b105",
+        "mutation review",
+        Some("Four of five mutations caught."),
+    ),
+    FixtureSubagent {
+        agent: "a2b106",
+        call: "toolu_a2b106",
+        description: "stress review",
+        report: None,
+        steps: &[
+            ("Bash", "cargo build --release"),
+            ("Write", "/tmp/stress/fifty_subagents.rs"),
+            ("Bash", "cargo run --release --example stress"),
+        ],
+    },
+];
+
+const REFRESHER_SUBAGENT: FixtureSubagent = FixtureSubagent {
+    agent: "a3c201",
+    call: "toolu_refresher",
+    description: "Find where the token refresher starts",
+    report: Some("It starts in sentry/auth/refresh.py, from the worker's ready signal."),
+    steps: &[("Grep", "start_refresher")],
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fixture {
     /// A tab group, agents in each state, plain shells, and two banners.
@@ -210,6 +292,8 @@ pub enum Fixture {
     SetupPluginDirsNarrow,
     /// The quiet one whose working agent has shared a pull request in each state: open, draft, merged and closed.
     PullRequests,
+    /// The quiet one with subagents on two agents, a talk between them and a message from an outside agent.
+    AgentMap,
 }
 
 struct FixtureRow {
@@ -226,6 +310,14 @@ struct FixtureEntry {
     text: &'static str,
 }
 
+struct FixtureSubagent {
+    agent: &'static str,
+    call: &'static str,
+    description: &'static str,
+    report: Option<&'static str>,
+    steps: &'static [(&'static str, &'static str)],
+}
+
 /// The agent session in a terminal whose hooks are fed.
 struct AgentLog {
     terminal: TerminalId,
@@ -235,6 +327,7 @@ struct AgentLog {
 /// Feeds the workspace what the host would: rows at the instant each agent row's state began, hooks at their own times.
 struct Inputs {
     workspace: Workspace,
+    map: AgentMap,
     now_ms: u64,
     at_ms: u64,
     focus_moves: u64,
@@ -264,11 +357,13 @@ impl Fixture {
             "setupplugindirs" => Some(Self::SetupPluginDirs),
             "setupplugindirsnarrow" => Some(Self::SetupPluginDirsNarrow),
             "pullrequests" => Some(Self::PullRequests),
+            "agentmap" => Some(Self::AgentMap),
             _ => None,
         }
     }
 
-    pub(crate) fn workspace(self, panel: Option<f32>) -> Workspace {
+    /// The workspace the fixture's inputs built, and the last map it sent.
+    pub(crate) fn workspace(self, panel: Option<f32>) -> (Workspace, AgentMap) {
         let now = now_ms();
         let mut inputs = Inputs::new(now);
         inputs.start();
@@ -292,7 +387,7 @@ impl Fixture {
         if let Some(size) = panel {
             inputs.resize_activity(size);
         }
-        inputs.workspace
+        (inputs.workspace, inputs.map)
     }
 
     pub(crate) fn shown(self, drawn: DrawnState) -> Shown {
@@ -305,9 +400,11 @@ impl Fixture {
             Self::Switches => switches(drawn),
             Self::BrokenKeys => broken_keys(drawn),
             Self::Writable => switches(drawn),
-            Self::Activity | Self::ActivityNarrow | Self::Paged | Self::PullRequests => {
-                quiet(drawn)
-            }
+            Self::Activity
+            | Self::ActivityNarrow
+            | Self::Paged
+            | Self::PullRequests
+            | Self::AgentMap => quiet(drawn),
             Self::SetupOff => setup_on_shell(drawn, offer_kind()),
             Self::SetupTooOld => setup_on_shell(drawn, too_old_kind()),
             Self::SetupDone => done_beside_agent(drawn, None),
@@ -346,6 +443,9 @@ impl Fixture {
         short_log(inputs, &needs, &NEEDS_LOG);
         let done = agent_log(DONE_ROW);
         short_log(inputs, &done, &DONE_LOG);
+        if self == Self::AgentMap {
+            map_story(inputs, &working, &needs, &done);
+        }
     }
 }
 
@@ -355,6 +455,7 @@ impl Inputs {
         let at_ms = now_ms.saturating_sub(ago);
         Self {
             workspace: stand_in_workspace(),
+            map: AgentMap::default(),
             now_ms,
             at_ms,
             focus_moves: 0,
@@ -363,7 +464,12 @@ impl Inputs {
     }
 
     fn deliver(&mut self, out: Vec<Outbound>) {
-        delivered(&mut self.workspace, out, self.at_ms);
+        let outputs = delivered(&mut self.workspace, out, self.at_ms);
+        for output in outputs {
+            if let WindowOutput::AgentMap(map) = output {
+                self.map = map;
+            }
+        }
     }
 
     fn ago(&self, minutes: u64) -> u64 {
@@ -570,6 +676,63 @@ impl Inputs {
         self.tool_ran(log, minutes_ago, payload);
     }
 
+    fn subagent_called(&mut self, log: &AgentLog, minutes_ago: u64, subagent: &FixtureSubagent) {
+        let turn = self.turn();
+        let input = subagent_input(subagent);
+        let payload = json!({
+            "hook_event_name": PRE_TOOL_USE,
+            "tool_name": AGENT_TOOL,
+            "tool_use_id": subagent.call,
+            "tool_input": input,
+            "prompt_id": turn,
+        });
+        self.agent_hook(log, minutes_ago, PRE_TOOL_USE, payload);
+    }
+
+    fn subagent_began(&mut self, log: &AgentLog, minutes_ago: u64, subagent: &FixtureSubagent) {
+        let turn = self.turn();
+        let payload = json!({
+            "hook_event_name": SUBAGENT_START,
+            "agent_id": subagent.agent,
+            "agent_type": GENERAL_PURPOSE,
+            "prompt_id": turn,
+        });
+        self.agent_hook(log, minutes_ago, SUBAGENT_START, payload);
+    }
+
+    fn subagent_stepped(&mut self, log: &AgentLog, minutes_ago: u64, subagent: &FixtureSubagent) {
+        for (tool, text) in subagent.steps {
+            let input = tool_input(tool, text);
+            let payload = json!({
+                "tool_name": tool,
+                "tool_input": input,
+                "agent_id": subagent.agent,
+                "agent_type": GENERAL_PURPOSE,
+            });
+            self.tool_ran(log, minutes_ago, payload);
+        }
+    }
+
+    fn subagent_ended(&mut self, log: &AgentLog, minutes_ago: u64, subagent: &FixtureSubagent) {
+        let turn = self.turn();
+        let ended = json!({
+            "hook_event_name": SUBAGENT_STOP,
+            "agent_id": subagent.agent,
+            "agent_type": GENERAL_PURPOSE,
+            "last_assistant_message": subagent.report,
+            "prompt_id": turn,
+        });
+        self.agent_hook(log, minutes_ago, SUBAGENT_STOP, ended);
+        let input = subagent_input(subagent);
+        let named = json!({
+            "tool_name": AGENT_TOOL,
+            "tool_use_id": subagent.call,
+            "tool_input": input,
+            "tool_response": { "agentId": subagent.agent, "status": COMPLETED },
+        });
+        self.tool_ran(log, minutes_ago, named);
+    }
+
     fn pull_request_seen(
         &mut self,
         log: &AgentLog,
@@ -700,6 +863,29 @@ const fn entry(minutes_ago: u64, tool: &'static str, text: &'static str) -> Fixt
         tool,
         text,
     }
+}
+
+const fn reviewer(
+    agent: &'static str,
+    description: &'static str,
+    report: Option<&'static str>,
+) -> FixtureSubagent {
+    FixtureSubagent {
+        agent,
+        call: agent,
+        description,
+        report,
+        steps: &[("Bash", "git diff main")],
+    }
+}
+
+fn subagent_input(subagent: &FixtureSubagent) -> Value {
+    let brief = format!("{}: read the diff and report back.", subagent.description);
+    json!({
+        "description": subagent.description,
+        "prompt": brief,
+        "subagent_type": GENERAL_PURPOSE,
+    })
 }
 
 fn session_at(index: usize) -> String {
@@ -857,6 +1043,52 @@ fn pull_requests_story(inputs: &mut Inputs, log: &AgentLog) {
     inputs.pull_request_seen(log, 31, "gh pr create --fill", 184, "created");
     inputs.pull_request_seen(log, 12, "gh pr merge 183 --rebase", 183, "merged");
     inputs.pull_request_seen(log, 6, "gh pr close 184", 184, "closed");
+}
+
+fn map_story(inputs: &mut Inputs, working: &AgentLog, needs: &AgentLog, done: &AgentLog) {
+    inputs.subagent_called(working, LONE_CALLED, &LONE_SUBAGENT);
+    inputs.subagent_began(working, LONE_CALLED, &LONE_SUBAGENT);
+    inputs.subagent_stepped(working, LONE_CALLED, &LONE_SUBAGENT);
+    inputs.subagent_ended(working, LONE_ENDED, &LONE_SUBAGENT);
+
+    for subagent in &REVIEWERS {
+        inputs.subagent_called(working, BATCH_CALLED, subagent);
+    }
+    for subagent in &REVIEWERS {
+        inputs.subagent_began(working, BATCH_CALLED, subagent);
+        inputs.subagent_stepped(working, BATCH_STEPPED, subagent);
+    }
+    let mut ended_ago = BATCH_STEPPED;
+    for subagent in &REVIEWERS {
+        if subagent.report.is_none() {
+            continue;
+        }
+        ended_ago -= 1;
+        inputs.subagent_ended(working, ended_ago, subagent);
+    }
+
+    inputs.subagent_called(needs, 11, &REFRESHER_SUBAGENT);
+    inputs.subagent_began(needs, 11, &REFRESHER_SUBAGENT);
+    inputs.subagent_stepped(needs, 11, &REFRESHER_SUBAGENT);
+    inputs.subagent_ended(needs, 10, &REFRESHER_SUBAGENT);
+
+    let lock = Peer {
+        name: Some(LOCK_NAME.to_string()),
+        address: Some(LOCK_ADDRESS.to_string()),
+    };
+    let review = Peer {
+        name: Some(REVIEW_NAME.to_string()),
+        address: Some(REVIEW_ADDRESS.to_string()),
+    };
+    let outside = Peer {
+        name: Some(OUTSIDE_NAME.to_string()),
+        address: Some(OUTSIDE_ADDRESS.to_string()),
+    };
+    inputs.sent(working, 8, REVIEW_NAME, REVIEW_ASK);
+    inputs.heard(needs, 8, &lock, REVIEW_ASK);
+    inputs.sent(needs, 7, LOCK_NAME, REVIEW_REPLY);
+    inputs.heard(working, 7, &review, REVIEW_REPLY);
+    inputs.heard(done, 6, &outside, OUTSIDE_MESSAGE);
 }
 
 fn checkout_file(relative: &str) -> String {

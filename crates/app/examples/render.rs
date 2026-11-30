@@ -12,7 +12,7 @@ use taco_app::Fixture;
 use taco_app::render::{Gesture, render_png};
 use taco_settings::Appearance;
 
-const USAGE: &str = "usage: render <mixed|quiet|empty|broken|paths|switches|brokenkeys> <light|dark> <out.png> [width:POINTS] [panel:POINTS] [click:X,Y|rightclick:X,Y|drag:X,Y:X,Y|hold:X,Y:X,Y|scroll:X,Y:DOWN|type:TEXT|key:NAME|wait:MS]...";
+const USAGE: &str = "usage: render <mixed|quiet|empty|broken|paths|switches|brokenkeys|agentmap> <light|dark> <out.png> [width:POINTS] [panel:POINTS] [click:X,Y|rightclick:X,Y|drag:X,Y:X,Y|hold:X,Y:X,Y|scroll:X,Y:DOWN|hover:X,Y|type:TEXT|key:NAME|wait:MS]...";
 const WIDTH_PREFIX: &str = "width:";
 const PANEL_PREFIX: &str = "panel:";
 
@@ -101,6 +101,7 @@ fn gesture_from(text: &str) -> Option<Gesture> {
     match (kind, parts.as_slice()) {
         ("click", [at]) => Some(Gesture::Click(point_from(at)?)),
         ("rightclick", [at]) => Some(Gesture::RightClick(point_from(at)?)),
+        ("hover", [at]) => Some(Gesture::Hover(point_from(at)?)),
         ("drag", [from, to]) => Some(Gesture::Drag(point_from(from)?, point_from(to)?)),
         ("hold", [from, to]) => Some(Gesture::Hold(point_from(from)?, point_from(to)?)),
         ("scroll", [at, by]) => {
