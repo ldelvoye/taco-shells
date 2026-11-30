@@ -35,4 +35,3 @@ Small cleanups the rewrite's last round left, none of them a change in behavior:
 - The terminal, harness and session id travel together as three values through `services_host.rs` and `workspace_host.rs`; one type would carry them.
 - Two mechanisms serve a single case and could be plainer: the window's `Awaited`, an enum with one variant behind a counter and a map, and the remaining `Mutex<Option<T>>` slots in the services host.
 - `TerminalEvent` has no `id()`, so callers match on every variant to find which terminal an event is about.
-- `HookEdit` in `crates/services` now names only edits to the plugin folders, and wants a name that says so.

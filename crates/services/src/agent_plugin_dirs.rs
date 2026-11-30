@@ -8,7 +8,7 @@ use crate::plugin_dirs::{
     Appended, PluginDirsRecord, append_folder, read_record, remove_record, restore_value,
     write_record,
 };
-use crate::settings_edit::HookEdit;
+use crate::settings_edit::PluginDirsEdit;
 
 pub(crate) fn hides_plugin_folder(agent: &Agent) -> bool {
     let text = settings_text(&agent.paths.settings_path);
@@ -76,11 +76,11 @@ pub(crate) fn remove_plugin_folder(config_directory: &Path, variable: &str) -> R
     if let Some(text) = found {
         let edit = restore_value(&text, &record.before, &record.after, &file, variable);
         match edit {
-            HookEdit::Changed(changed) => {
+            PluginDirsEdit::Changed(changed) => {
                 written = write_settings(&record.settings, Some(text.as_str()), &changed);
             }
-            HookEdit::Unchanged => {}
-            HookEdit::Refused(reason) => return Err(not_taken_out_problem(&file, &reason)),
+            PluginDirsEdit::Unchanged => {}
+            PluginDirsEdit::Refused(reason) => return Err(not_taken_out_problem(&file, &reason)),
         }
     }
     written.map_err(|reason| not_taken_out_problem(&file, &reason))?;

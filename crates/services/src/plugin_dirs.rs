@@ -9,7 +9,9 @@ use taco_settings::JSONC_PARSE_OPTIONS;
 
 use crate::agent_setup_state::PluginDirs;
 use crate::file_write::replace_file;
-use crate::settings_edit::{HookEdit, properties_named, uneditable_problem, unreadable_problem};
+use crate::settings_edit::{
+    PluginDirsEdit, properties_named, uneditable_problem, unreadable_problem,
+};
 
 pub(crate) const MANAGED_SETTINGS_PATH: &str =
     "/Library/Application Support/ClaudeCode/managed-settings.json";
@@ -187,24 +189,24 @@ pub(crate) fn restore_value(
     after: &str,
     label: &str,
     variable: &str,
-) -> HookEdit {
+) -> PluginDirsEdit {
     let parsed = CstRootNode::parse(text, &JSONC_PARSE_OPTIONS);
     let Ok(root) = parsed else {
-        return HookEdit::Refused(unreadable_problem(label));
+        return PluginDirsEdit::Refused(unreadable_problem(label));
     };
     let property = match locate(&root, variable) {
-        Located::Missing => return HookEdit::Unchanged,
-        Located::Ambiguous => return HookEdit::Refused(uneditable_problem(label)),
+        Located::Missing => return PluginDirsEdit::Unchanged,
+        Located::Ambiguous => return PluginDirsEdit::Refused(uneditable_problem(label)),
         Located::Found(property) => property,
     };
     let Some(current) = string_of(&property) else {
-        return HookEdit::Unchanged;
+        return PluginDirsEdit::Unchanged;
     };
     if current != after {
-        return HookEdit::Unchanged;
+        return PluginDirsEdit::Unchanged;
     }
     property.set_value(CstInputValue::from(before.to_string()));
-    HookEdit::Changed(root.to_string())
+    PluginDirsEdit::Changed(root.to_string())
 }
 
 fn record_path(config_directory: &Path) -> PathBuf {
@@ -369,7 +371,7 @@ mod tests {
         let ambiguous = append_folder(&duplicated, &folder, &home, LABEL, variable);
         assert!(matches!(ambiguous, Appended::Refused(_)));
         let restored = restore_value(&duplicated, "/a", "/b", LABEL, variable);
-        assert!(matches!(restored, HookEdit::Refused(_)));
+        assert!(matches!(restored, PluginDirsEdit::Refused(_)));
         let broken = append_folder("{ not json", &folder, &home, LABEL, variable);
         assert!(matches!(broken, Appended::Refused(_)));
     }
@@ -384,7 +386,7 @@ mod tests {
 
         let edit = restore_value(&appended, before, &after, LABEL, variable);
 
-        assert_eq!(edit, HookEdit::Changed(USER_FILE.to_string()));
+        assert_eq!(edit, PluginDirsEdit::Changed(USER_FILE.to_string()));
         let with_slash = appended.replace(FOLDER, &format!("{FOLDER}/"));
         let retyped = appended.replace(&after, &format!("{FOLDER}:{before}"));
         let other = appended.replace("face-band", "other");
@@ -392,9 +394,9 @@ mod tests {
         let number = format!("{{\"env\": {{\"{variable}\": 5}}}}");
         for changed in [with_slash.as_str(), &retyped, &other, absent, &number] {
             let edit = restore_value(changed, before, &after, LABEL, variable);
-            assert_eq!(edit, HookEdit::Unchanged, "{changed}");
+            assert_eq!(edit, PluginDirsEdit::Unchanged, "{changed}");
         }
         let broken = restore_value("{ not json", before, &after, LABEL, variable);
-        assert!(matches!(broken, HookEdit::Refused(_)));
+        assert!(matches!(broken, PluginDirsEdit::Refused(_)));
     }
 }
