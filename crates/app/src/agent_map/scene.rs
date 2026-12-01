@@ -107,12 +107,27 @@ pub(crate) struct SceneDot {
     pub(crate) label_on_left: bool,
 }
 
+/// What a line on the map joins.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Link {
+    /// A subagent to its caller: `from` is the caller's end, `to` the subagent's.
+    Subagent {
+        terminal: TerminalId,
+        id: String,
+        /// The subagent that called it; none when its agent did.
+        parent: Option<String>,
+    },
+    /// The talk at this place in the map's talks: `from` is the talk's own terminal, `to` its peer.
+    Talk(usize),
+}
+
 /// A line between two world points; dashed for a talk.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SceneLine {
     pub(crate) from: Point,
     pub(crate) to: Point,
     pub(crate) dashed: bool,
+    pub(crate) link: Link,
 }
 
 /// The message count of a talk, at the middle of its line.
@@ -499,6 +514,11 @@ fn solid_lines(map: &AgentMap, dots: &[SceneDot], layout: &Layout<BodyKey>) -> V
                 from,
                 to: *to,
                 dashed: false,
+                link: Link::Subagent {
+                    terminal: agent.terminal.clone(),
+                    id: subagent.id.clone(),
+                    parent: subagent.parent.clone(),
+                },
             });
         }
     }
@@ -567,6 +587,7 @@ fn talk_links(
             from,
             to,
             dashed: true,
+            link: Link::Talk(index),
         });
         let newest = talk.messages.last();
         let mut digest = String::new();
