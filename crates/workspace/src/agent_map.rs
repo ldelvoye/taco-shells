@@ -14,7 +14,9 @@ const BATCH_WINDOW_MS: u64 = 2_000;
 // A terminal keeps this many subagents, the oldest stopped ones going first.
 const KEPT_SUBAGENTS: usize = 200;
 // The version a map is saved under and read back by.
-const MAP_VERSION: u32 = 1;
+const MAP_VERSION: u32 = 2;
+// Version 1 tied a message to its terminals by its text, so a map saved under it keeps its subagents only.
+const TEXT_PAIRED_VERSION: u32 = 1;
 // The kind a call that names none stands for.
 const DEFAULT_KIND: &str = "general-purpose";
 // What a subagent calls its own agent when it sends it a message.
@@ -171,12 +173,18 @@ fn read_stored(text: &str) -> Option<AgentMap> {
     let value: Value = serde_json::from_str(text).ok()?;
     let version_field = value.get("version")?;
     let version = version_field.as_u64()?;
-    if version != u64::from(MAP_VERSION) {
+    let is_current = version == u64::from(MAP_VERSION);
+    let is_text_paired = version == u64::from(TEXT_PAIRED_VERSION);
+    if !is_current && !is_text_paired {
         return None;
     }
     let map_field = value.get("map")?;
     let map = map_field.clone();
-    serde_json::from_value(map).ok()
+    let mut stored: AgentMap = serde_json::from_value(map).ok()?;
+    if is_text_paired {
+        stored.talks.clear();
+    }
+    Some(stored)
 }
 
 impl Batches {
@@ -475,7 +483,7 @@ impl AgentMaps {
         }
     }
 
-    /// The map as it is stored, `{"version":1,"map":...}`; none when it cannot be written out.
+    /// The map as it is stored, `{"version":2,"map":...}`; none when it cannot be written out.
     pub(crate) fn saved_text(&self) -> Option<String> {
         let stored = Stored {
             version: MAP_VERSION,
@@ -564,7 +572,7 @@ mod tests {
 
     use super::{AgentMaps, Change};
 
-    const STORED_MAP: &str = r#"{"version":1,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b"}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null}]}]}}"#;
+    const STORED_MAP: &str = r#"{"version":2,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b"}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null}]}]}}"#;
 
     fn terminal(name: &str) -> TerminalId {
         TerminalId(name.to_string())
@@ -1262,11 +1270,17 @@ mod tests {
         restored.read(&t1, &began("s3", None), 10_100);
         assert!(subagent(&restored, "t1", "s3").batch > newest_restored);
 
-        let newer = STORED_MAP.replace("\"version\":1", "\"version\":2");
+        let newer = STORED_MAP.replace("\"version\":2", "\"version\":3");
         for unreadable in ["not json", newer.as_str()] {
             let empty = AgentMaps::from_saved(Some(unreadable));
             assert_eq!(empty.shown(), AgentMap::default());
         }
+
+        let text_paired = STORED_MAP.replace("\"version\":2", "\"version\":1");
+        let without_talks = AgentMaps::from_saved(Some(&text_paired));
+        let mut subagents_only = expected.clone();
+        subagents_only.talks.clear();
+        assert_eq!(without_talks.shown(), subagents_only);
 
         let mut crowded = AgentMaps::default();
         for number in 0..201 {
