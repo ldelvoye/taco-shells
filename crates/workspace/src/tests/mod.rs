@@ -327,6 +327,7 @@ pub(crate) fn stretch_line(entry: ActivityEntry) -> String {
         ActivityKind::Note { stretch: None, .. } => "note alone".to_string(),
         ActivityKind::Asked { .. } => "asked".to_string(),
         ActivityKind::BackgroundFinished { .. } => "background".to_string(),
+        ActivityKind::SessionNotice { .. } => "session notice".to_string(),
         ActivityKind::MessageIn { .. } => match entry.author {
             Author::OtherAgent(Peer {
                 name: Some(name), ..

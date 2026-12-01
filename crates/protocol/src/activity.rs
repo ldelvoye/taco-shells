@@ -75,6 +75,10 @@ pub enum ActivityKind {
         what: String,
         failed: bool,
     },
+    /// A notice from Claude Code about another session, in a few words.
+    SessionNotice {
+        text: String,
+    },
     SessionStarted {
         source: StartSource,
     },

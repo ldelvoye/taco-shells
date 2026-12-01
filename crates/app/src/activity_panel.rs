@@ -46,6 +46,7 @@ const ASKED_LABEL: &str = "You asked";
 const ASKED_FOR_NOTE_LABEL: &str = "The app asked for a note";
 const BACKGROUND_FINISHED_LABEL: &str = "Background task finished";
 const BACKGROUND_FAILED_LABEL: &str = "Background task failed";
+const SESSION_NOTICE_LABEL: &str = "Notice from another session";
 const STEP_FONT: &str = "Menlo";
 const STEP_TEXT_SIZE: f32 = 11.;
 const PANEL_PADDING: f32 = 12.;
@@ -907,6 +908,10 @@ fn item_element(item: &LogItem, input: &ActivityInput, cx: &mut Context<WindowVi
             }
             let said = long_text(*seq, what, input, cx);
             entry(Who::App, label, *at_ms, vec![said], input)
+        }
+        LogItem::SessionNotice { seq, at_ms, text } => {
+            let said = long_text(*seq, text, input, cx);
+            entry(Who::App, SESSION_NOTICE_LABEL, *at_ms, vec![said], input)
         }
         LogItem::SessionStarted { at_ms, source, .. } => {
             session_divider(*source, *at_ms, input).into_any_element()
