@@ -3,7 +3,7 @@ use gpui::{
     AppContext, Context, Div, FontWeight, HighlightStyle, IntoElement, ParentElement, Render,
     Stateful, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
-use taco_protocol::{AgentMap, MapMessage, MapSubagent, MapTalk, TerminalId};
+use taco_protocol::{AgentMap, MapSubagent, MapTalk, TerminalId};
 
 use super::{cut, step_count, subagent_summary};
 use crate::agent_map::scene::{BoxKey, Scene, SceneBox, SceneDot, digest_of, talk_ends};
@@ -18,8 +18,7 @@ const TIP_GAP: f32 = 4.0;
 // Keeps the card clear of the pointer it opens under.
 const TIP_OFFSET: f32 = 13.0;
 const TIP_CHARACTERS: usize = 200;
-const MESSAGE_TEXT_CHARACTERS: usize = 160;
-const MESSAGES_SHOWN: usize = 6;
+const RECAPS_SHOWN: usize = 8;
 const ASKED_LEAD: &str = "Asked: ";
 const REPORTED_LEAD: &str = "Reported: ";
 
@@ -34,15 +33,7 @@ pub(crate) struct Tip {
 enum TipLine {
     Plain(String),
     Muted(String),
-    Led {
-        lead: String,
-        text: String,
-    },
-    Said {
-        lead: String,
-        digest: String,
-        text: Option<String>,
-    },
+    Led { lead: String, text: String },
 }
 
 struct TipView {
@@ -58,12 +49,6 @@ impl Tip {
             match line {
                 TipLine::Plain(text) | TipLine::Muted(text) => lines.push(text.clone()),
                 TipLine::Led { lead, text } => lines.push(format!("{lead}{text}")),
-                TipLine::Said { lead, digest, text } => {
-                    lines.push(format!("{lead}{digest}"));
-                    if let Some(text) = text {
-                        lines.push(text.clone());
-                    }
-                }
             }
         }
         lines
@@ -149,12 +134,12 @@ pub(crate) fn box_tip(one: &SceneBox, scene: &Scene, now_line: Option<&str>) -> 
     }
 }
 
-/// A talk's tooltip: its newest messages with their times and senders.
+/// A talk's tooltip: its newest recaps, one per message, each with its time and sender.
 pub(crate) fn badge_tip(talk: &MapTalk, scene: &Scene) -> Tip {
     let (own_key, peer_key) = talk_ends(talk);
     let own = name_of(scene, &own_key);
     let peer = name_of(scene, &peer_key);
-    let first_shown = talk.messages.len().saturating_sub(MESSAGES_SHOWN);
+    let first_shown = talk.messages.len().saturating_sub(RECAPS_SHOWN);
     let newest = &talk.messages[first_shown..];
     let mut lines = Vec::new();
     for message in newest {
@@ -164,7 +149,8 @@ pub(crate) fn badge_tip(talk: &MapTalk, scene: &Scene) -> Tip {
         }
         let at = clock(message.at_ms);
         let lead = format!("{at} {sender}: ");
-        lines.push(said(&lead, message));
+        let recap = digest_of(message);
+        lines.push(led(&lead, &recap));
     }
     Tip {
         title: format!("{own} and {peer}"),
@@ -177,15 +163,6 @@ fn line_element(line: &TipLine, look: &Look) -> Div {
         TipLine::Plain(text) => div().child(text.clone()),
         TipLine::Muted(text) => div().text_color(look.secondary_text).child(text.clone()),
         TipLine::Led { lead, text } => led_element(lead, text, look),
-        TipLine::Said { lead, digest, text } => {
-            let first = led_element(lead, digest, look);
-            let mut shown = div().flex().flex_col().child(first);
-            if let Some(text) = text {
-                let below = div().text_color(look.secondary_text).child(text.clone());
-                shown = shown.child(below);
-            }
-            shown
-        }
     }
 }
 
@@ -203,21 +180,6 @@ fn led(lead: &str, text: &str) -> TipLine {
     TipLine::Led {
         lead: lead.to_string(),
         text: cut(text, TIP_CHARACTERS),
-    }
-}
-
-fn said(lead: &str, message: &MapMessage) -> TipLine {
-    let digest = digest_of(message);
-    let words: Vec<&str> = message.text.split_whitespace().collect();
-    let collapsed = words.join(" ");
-    let mut text = None;
-    if digest != collapsed {
-        text = Some(cut(&message.text, MESSAGE_TEXT_CHARACTERS));
-    }
-    TipLine::Said {
-        lead: lead.to_string(),
-        digest: cut(&digest, TIP_CHARACTERS),
-        text,
     }
 }
 

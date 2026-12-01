@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::Context;
-use taco_protocol::{AgentMap, DrawnState, LookPlace, MapSubagent, TerminalId};
+use taco_protocol::{AgentMap, DrawnState, LookPlace, MapSubagent, RowState, TerminalId};
 use taco_rules::selected_terminal;
 
 use super::WindowView;
@@ -322,7 +322,7 @@ impl WindowView {
             boxes.push(AgentBox {
                 terminal: row.terminal.clone(),
                 name,
-                state: agent_row.state,
+                state: state_on_map(agent_row.state, agent_row.has_conversation),
             });
         }
         boxes
@@ -564,6 +564,15 @@ impl WindowView {
     }
 }
 
+/// An agent's state as the map marks it: one that has finished keeps its done mark after it has been seen.
+fn state_on_map(state: RowState, has_conversation: bool) -> RowState {
+    let finished = state == RowState::Idle && has_conversation;
+    if finished {
+        return RowState::Done;
+    }
+    state
+}
+
 fn narrowed_is_shown(
     narrowed: &(TerminalId, String),
     selected: Option<&TerminalId>,
@@ -583,10 +592,24 @@ fn narrowed_is_shown(
 mod tests {
     use super::*;
     use crate::agent_map::scene::SceneDot;
-    use taco_protocol::{MapAgent, RowState};
+    use taco_protocol::MapAgent;
 
     fn terminal(name: &str) -> TerminalId {
         TerminalId(name.to_string())
+    }
+
+    #[test]
+    fn an_agent_that_has_finished_keeps_its_done_mark_on_the_map() {
+        let cases = [
+            (RowState::Idle, true, RowState::Done),
+            (RowState::Idle, false, RowState::Idle),
+            (RowState::Done, true, RowState::Done),
+            (RowState::Working, true, RowState::Working),
+            (RowState::Needs, true, RowState::Needs),
+        ];
+        for (state, has_conversation, marked) in cases {
+            assert_eq!(state_on_map(state, has_conversation), marked);
+        }
     }
 
     fn dot(name: &str, id: &str) -> SceneDot {
