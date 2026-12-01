@@ -67,6 +67,11 @@ pub enum EntryRead {
         failed: bool,
         turn: Option<String>,
     },
+    /// A notice Claude Code put in the prompt about another session, in a few words.
+    SessionNotice {
+        text: String,
+        turn: Option<String>,
+    },
     /// An agent called for a subagent; `caller` is the calling subagent's id, none for the terminal's own agent.
     SubagentCalled {
         call: String,

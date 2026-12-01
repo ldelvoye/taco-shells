@@ -199,6 +199,17 @@ impl Log {
         self.append(Author::App, kind, at_ms)
     }
 
+    pub fn append_session_notice(
+        &mut self,
+        text: String,
+        turn: Option<String>,
+        at_ms: u64,
+    ) -> ActivityEntry {
+        self.start_or_join_turn(turn);
+        let kind = ActivityKind::SessionNotice { text };
+        self.append(Author::App, kind, at_ms)
+    }
+
     // A prompt from a new turn, or with no turn id, closes the open stretch with no note.
     fn start_or_join_turn(&mut self, turn: Option<String>) {
         let same_turn = turn.is_some() && turn == self.turn;
@@ -369,6 +380,7 @@ mod tests {
         r#"{"seq":12,"at_ms":13,"author":"App","kind":{"SessionStarted":{"source":"Compacted"}}}"#,
         r#"{"seq":13,"at_ms":14,"author":"App","kind":{"SessionStarted":{"source":"Cleared"}}}"#,
         r#"{"seq":14,"at_ms":15,"author":"App","kind":{"BackgroundFinished":{"what":"cargo test","failed":true}}}"#,
+        r#"{"seq":15,"at_ms":16,"author":"App","kind":{"SessionNotice":{"text":"\"code-15\" is idle now"}}}"#,
     ];
 
     #[test]

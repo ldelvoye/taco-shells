@@ -254,6 +254,11 @@ impl Activity {
                     log.append_background_finished(what, failed, turn, now_ms)
                 });
             }
+            EntryRead::SessionNotice { text, turn } => {
+                self.log_entry(storage, terminal, out, |log| {
+                    log.append_session_notice(text, turn, now_ms)
+                });
+            }
             EntryRead::Step { step, context } => {
                 self.log_entry(storage, terminal, out, |log| {
                     log.append_step(step, &context, now_ms)

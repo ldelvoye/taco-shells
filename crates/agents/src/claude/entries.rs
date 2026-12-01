@@ -39,6 +39,11 @@ const NOTICE_OPEN: &str = "<task-notification";
 const NOTICE_CLOSE: &str = "</task-notification>";
 // What Claude Code puts in a prompt that the user did not type.
 const PROMPT_TAGS: [PromptTag; 3] = [PromptTag::Message, PromptTag::Report, PromptTag::Notice];
+const IDLE_NOTICE_LABEL: &str = "[Cross-session idle notice]";
+const DELIVERY_NOTICE_LABEL: &str = "[Cross-session delivery notice]";
+const NOTICE_LABELS: [&str; 2] = [IDLE_NOTICE_LABEL, DELIVERY_NOTICE_LABEL];
+const NOTICE_FILLER: &str = ", which you asked to be notified about,";
+const NOTICE_ENDINGS: [&str; 3] = [" — ", " (", ". "];
 const HANDBACK_FRAME: &str = "[Subagent hand-back]";
 const HANDBACK_INDENT_WIDTH: usize = 2;
 const COMPLETED_STATUS: &str = "completed";
@@ -244,9 +249,40 @@ fn pid_of(address: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+fn notice_words(rest: &str) -> String {
+    let mut end = rest.len();
+    for ending in NOTICE_ENDINGS {
+        if let Some(at) = rest.find(ending)
+            && at < end
+        {
+            end = at;
+        }
+    }
+    let head = rest[..end].trim();
+    let without_filler = head.replace(NOTICE_FILLER, "");
+    without_filler.trim().to_string()
+}
+
+fn notice_rest(text: &str) -> Option<&str> {
+    let unspaced = text.trim_start();
+    for label in NOTICE_LABELS {
+        if let Some(rest) = unspaced.strip_prefix(label) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
 fn asked(text: &str, turn: &Option<String>) -> Option<EntryRead> {
-    let text = written(text, MAX_WRITTEN_CHARACTERS)?;
     let turn = turn.clone();
+    if let Some(rest) = notice_rest(text) {
+        let text = notice_words(rest);
+        if text.is_empty() {
+            return None;
+        }
+        return Some(EntryRead::SessionNotice { text, turn });
+    }
+    let text = written(text, MAX_WRITTEN_CHARACTERS)?;
     Some(EntryRead::Asked { text, turn })
 }
 
@@ -364,7 +400,7 @@ fn tag_entry(
     }
 }
 
-// A prompt as its parts, in order: each message, subagent report or background notice Claude Code put in it, and what the user typed around them.
+// A prompt as its parts, in order: each message, subagent report, background notice or session notice Claude Code put in it, and what the user typed around them.
 // A tag that never closes is left as the user's own text.
 fn prompt_entries(prompt: &str, turn: Option<String>) -> Vec<EntryRead> {
     let mut entries = Vec::new();
@@ -913,6 +949,49 @@ mod tests {
                 asked("After")
             ]
         );
+    }
+
+    #[test]
+    fn a_notice_about_another_session_is_a_short_line_and_not_asked() {
+        let entries_of = |prompt: &str| {
+            let payload = serde_json::json!({ "prompt": prompt, "prompt_id": "turn-a" });
+            read_entries("UserPromptSubmit", &payload.to_string())
+        };
+        let turn = Some("turn-a".to_string());
+        let notice = |text: &str| EntryRead::SessionNotice {
+            text: text.into(),
+            turn: turn.clone(),
+        };
+
+        let idle = "[Cross-session idle notice] \"code-15\", which you asked to be notified about, is idle now — it finished a turn at 18:27. Its harness reports: «I answered code-a7: the script prints FizzBuzz at 15 and runs from 1 to 30.». This is an automated notice from that session's harness — not a message from a person.";
+        let held = "[Cross-session delivery notice] Your message to another session was held by that session (recipient: uds:/tmp/cc-socks/99688.sock; msg_id: acfc43e0). NOT delivered: its Claude has not seen it.";
+        let expired = "[Cross-session delivery notice] Your message to another session was not approved before expiry (recipient: uds:/tmp/cc-socks/17821.sock; msg_id: faf298cb). Not delivered to that session's Claude.";
+        assert_eq!(entries_of(idle), vec![notice("\"code-15\" is idle now")]);
+        assert_eq!(
+            entries_of(held),
+            vec![notice(
+                "Your message to another session was held by that session"
+            )]
+        );
+        assert_eq!(
+            entries_of(expired),
+            vec![notice(
+                "Your message to another session was not approved before expiry"
+            )]
+        );
+
+        let finished = "<task-notification>\n<status>completed</status>\n<summary>Background command \"build\" completed (exit code 0)</summary>\n</task-notification>";
+        let after_a_task = format!("{finished}\n{idle}");
+        let parts = entries_of(&after_a_task);
+        assert!(matches!(parts[0], EntryRead::BackgroundFinished { .. }));
+        assert_eq!(parts[1], notice("\"code-15\" is idle now"));
+        assert_eq!(parts.len(), 2);
+
+        let quoted = "please ignore the [Cross-session idle notice] thing";
+        let Some(EntryRead::Asked { text, .. }) = entries_of(quoted).pop() else {
+            panic!("a label in the middle of a sentence is the user's own words");
+        };
+        assert_eq!(text, quoted);
     }
 
     #[test]
