@@ -86,7 +86,7 @@ pub(super) struct MapState {
     pub(super) full_open: bool,
     /// The subagent the log is narrowed to, by its terminal and id.
     narrowed: Option<(TerminalId, String)>,
-    // Counted in steps, not read from the clock, so the same render arguments give the same image.
+    /// How far the marching lines have moved, counted in steps and not read from the clock, so the same render arguments give the same image.
     flow_steps: u32,
 }
 
@@ -375,6 +375,7 @@ impl WindowView {
         settling || pinned_gliding || full_gliding
     }
 
+    /// Runs the ticker that moves the marching lines while one moves on a drawn map, and stops it otherwise.
     pub(super) fn sync_flow(
         &mut self,
         drawn: &DrawnState,
@@ -431,10 +432,11 @@ impl WindowView {
         let now_line = self.activity.log.board.now.as_deref();
         let mut flow_phase = 0.0;
         if !reduce_motion {
-            let step = (self.map.flow_steps % FLOW_STEPS) as f32;
+            let step_in_period = self.map.flow_steps % FLOW_STEPS;
             let period = FLOW_DASH + FLOW_GAP;
-            let per_step = period / FLOW_STEPS as f32;
-            flow_phase = step * per_step;
+            let steps_per_period = FLOW_STEPS as f32;
+            let per_step = period / steps_per_period;
+            flow_phase = step_in_period as f32 * per_step;
         }
         Some(MapInput {
             place,

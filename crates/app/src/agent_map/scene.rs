@@ -809,6 +809,60 @@ mod tests {
     }
 
     #[test]
+    fn a_line_says_which_subagent_or_talk_it_joins() {
+        let map = AgentMap {
+            agents: vec![MapAgent {
+                terminal: terminal("t1"),
+                subagents: vec![sub("s1", None, 0), sub("s2", Some("s1"), 1)],
+            }],
+            talks: vec![
+                talk("t9", MapPeer::Terminal(terminal("t1")), 1),
+                talk("t1", MapPeer::Terminal(terminal("t2")), 1),
+                talk("t2", MapPeer::Outside("code-x".to_string()), 1),
+            ],
+        };
+        let scene = settled(&map, &[agent_box("t1"), agent_box("t2")]);
+
+        let mut subagent_links = Vec::new();
+        for line in &scene.lines {
+            if let Link::Subagent {
+                terminal,
+                id,
+                parent,
+            } = &line.link
+            {
+                subagent_links.push((terminal.clone(), id.clone(), parent.clone()));
+            }
+        }
+        let expected = vec![
+            (terminal("t1"), "s1".to_string(), None),
+            (terminal("t1"), "s2".to_string(), Some("s1".to_string())),
+        ];
+        assert_eq!(subagent_links, expected);
+
+        let centre_of = |key: BoxKey| {
+            let found = scene.boxes.iter().find(|one| one.key == key).unwrap();
+            (found.x, found.y)
+        };
+        let mut joined = Vec::new();
+        for line in scene.lines.iter().filter(|line| line.dashed) {
+            let Link::Talk(index) = line.link else {
+                panic!("a dashed line that is not a talk");
+            };
+            let talk = &map.talks[index];
+            let own = centre_of(BoxKey::Agent(talk.terminal.clone()));
+            let peer_key = match &talk.peer {
+                MapPeer::Terminal(id) => BoxKey::Agent(id.clone()),
+                MapPeer::Outside(name) => BoxKey::Outside(name.clone()),
+            };
+            let peer = centre_of(peer_key);
+            assert_eq!((line.from, line.to), (own, peer), "talk {index}");
+            joined.push(index);
+        }
+        assert_eq!(joined, vec![1, 2]);
+    }
+
+    #[test]
     fn a_dots_label_faces_away_from_its_agent_and_a_nested_batch_sits_farther_out() {
         let member = sub("s1", None, 0);
         let members = [&member];

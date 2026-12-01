@@ -14,6 +14,7 @@ const DRAG: f32 = 0.6;
 const CENTRE_PULL_X: f32 = 0.04;
 const CENTRE_PULL_Y: f32 = 0.07;
 const COLLISION_STRENGTH: f32 = 0.7;
+// Wider than the padding a group's region is drawn with, so an outsider stays clear of it.
 const CLUSTER_MARGIN: f32 = 38.0;
 const CLUSTER_STRENGTH: f32 = 0.175;
 const NEW_BODY_DISTANCE: f32 = 60.0;
