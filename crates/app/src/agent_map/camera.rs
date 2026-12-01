@@ -1,14 +1,14 @@
 use taco_protocol::TerminalId;
 
-use super::scene::{BOX_HEIGHT, BOX_MAX_WIDTH, BoxKey, DOT_SIZE, Scene, SceneBox, SceneDot};
+use super::scene::{BOX_HEIGHT, BoxKey, DOT_SIZE, Scene, SceneBox, SceneDot};
 
 pub(crate) const LABEL_ZOOM: f32 = 1.35;
+pub(crate) const DIGEST_ZOOM: f32 = 0.45;
 const MIN_ZOOM: f32 = 0.3;
 const MAX_ZOOM: f32 = 3.0;
 const CLUSTER_MAX_ZOOM: f32 = 1.0;
 const FIT_MARGIN: f32 = 0.94;
 const FIT_PADDING: f32 = 8.0;
-const BOX_HALF_WIDTH: f32 = BOX_MAX_WIDTH / 2.0 + FIT_PADDING;
 const BOX_HALF_HEIGHT: f32 = BOX_HEIGHT / 2.0 + FIT_PADDING;
 const DOT_HALF_EXTENT: f32 = DOT_SIZE / 2.0 + FIT_PADDING;
 
@@ -116,7 +116,10 @@ fn bounds_of<'a>(
     dots: impl Iterator<Item = &'a SceneDot>,
 ) -> Option<Bounds> {
     let mut bounds: Option<Bounds> = None;
-    let box_extents = boxes.map(|one| (one.x, one.y, BOX_HALF_WIDTH, BOX_HALF_HEIGHT));
+    let box_extents = boxes.map(|one| {
+        let half_width = one.width / 2.0 + FIT_PADDING;
+        (one.x, one.y, half_width, BOX_HALF_HEIGHT)
+    });
     let dot_extents = dots.map(|dot| (dot.x, dot.y, DOT_HALF_EXTENT, DOT_HALF_EXTENT));
     for (x, y, half_width, half_height) in box_extents.chain(dot_extents) {
         match bounds.as_mut() {
@@ -142,6 +145,9 @@ fn bounds_of<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_map::scene::box_width;
+
+    const BOX_NAME: &str = "agent";
 
     fn terminal(name: &str) -> TerminalId {
         TerminalId(name.to_string())
@@ -152,8 +158,9 @@ mod tests {
             key: BoxKey::Agent(terminal(name)),
             x,
             y,
-            name: "agent".to_string(),
+            name: BOX_NAME.to_string(),
             state: None,
+            width: box_width(BOX_NAME),
         }
     }
 
@@ -225,7 +232,8 @@ mod tests {
         };
         let cluster = Camera::fitting_cluster(&crowded, &terminal("t1"), size).unwrap();
         assert!(cluster.zoom < 1.0);
-        let box_half = (BOX_HALF_WIDTH, BOX_HALF_HEIGHT);
+        let half_width = box_width(BOX_NAME) / 2.0 + FIT_PADDING;
+        let box_half = (half_width, BOX_HALF_HEIGHT);
         assert!(inside(cluster, (0.0, 0.0), box_half, size));
         for one in &far_dots {
             let dot_half = (DOT_HALF_EXTENT, DOT_HALF_EXTENT);

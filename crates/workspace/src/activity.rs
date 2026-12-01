@@ -220,7 +220,9 @@ impl Activity {
                     log.append_prompt(text, turn, now_ms)
                 });
             }
-            EntryRead::MessageIn { from, text, turn } => {
+            EntryRead::MessageIn {
+                from, text, turn, ..
+            } => {
                 self.log_entry(storage, terminal, out, |log| {
                     log.append_message_in(from, text, turn, now_ms)
                 });
@@ -257,7 +259,9 @@ impl Activity {
                     log.append_step(step, &context, now_ms)
                 });
             }
-            EntryRead::MessageOut { to, text, context } => {
+            EntryRead::MessageOut {
+                to, text, context, ..
+            } => {
                 self.log_entry(storage, terminal, out, |log| {
                     log.append_message_out(to, text, &context, now_ms)
                 });

@@ -49,7 +49,7 @@ const PLACEHOLDER_SCREEN: [&str; 8] = [
 
 const MIXED_ROWS: [FixtureRow; 7] = [
     FixtureRow {
-        title: "claude: lock rework",
+        title: "claude: rework the billing platform lock",
         tab_group: Some("billing"),
         state: Some(RowState::Working),
         directory: "code/getsentry",
@@ -129,6 +129,7 @@ const REVIEW_MESSAGE: &str = "Review of #155: faint box lines are painted twice 
 dim border reads as dotted. Fix before merging.";
 const FIXED_MESSAGE: &str = "#155 is fixed: the arms are cut into rectangles that no longer overlap, so a faint line \
 stays solid. Tests and clippy are clean.";
+const FIXED_SUMMARY: &str = "Tell the reviewer #155 is fixed";
 const HEADS_UP: &str = "Heads-up: main moved to 42bf29b while you were rebasing.";
 const ADDRESS: &str = "uds:/tmp/cc-socks/9838.sock";
 const NOW_LINE: &str = "Rebasing #179 onto main, then resolving the conflict in draw.rs.";
@@ -180,14 +181,15 @@ const LONE_ENDED: u64 = 31;
 const BATCH_CALLED: u64 = 20;
 const BATCH_STEPPED: u64 = 18;
 const REVIEW_NAME: &str = "review-pr";
-const REVIEW_ADDRESS: &str = "uds:/tmp/cc-socks/5120.sock";
 const LOCK_NAME: &str = "lock-rework";
-const LOCK_ADDRESS: &str = "uds:/tmp/cc-socks/4411.sock";
+const FIRST_AGENT_PID: u32 = 4411;
 const OUTSIDE_NAME: &str = "code-x";
 const OUTSIDE_ADDRESS: &str = "uds:/tmp/cc-socks/7731.sock";
 const REVIEW_ASK: &str = "Can you check the retry change in the lock rework before I push it?";
 const REVIEW_REPLY: &str =
     "Looked at it: the backoff is right, but the test still sleeps for real. Mock the clock.";
+const REVIEW_ASK_SUMMARY: &str = "Ask review-pr to check the retry change";
+const REVIEW_REPLY_SUMMARY: &str = "Backoff is right, mock the clock";
 const OUTSIDE_MESSAGE: &str = "The flaky retry test is quarantined on CI now; it is yours to fix.";
 
 const LONE_SUBAGENT: FixtureSubagent = FixtureSubagent {
@@ -322,6 +324,7 @@ struct FixtureSubagent {
 struct AgentLog {
     terminal: TerminalId,
     session_id: String,
+    pid: u32,
 }
 
 /// Feeds the workspace what the host would: rows at the instant each agent row's state began, hooks at their own times.
@@ -498,12 +501,13 @@ impl Inputs {
     }
 
     fn hook(&mut self, terminal: &TerminalId, call: HookCall) {
-        self.hook_at(terminal, call, self.at_ms);
+        self.hook_at(terminal, Vec::new(), call, self.at_ms);
     }
 
-    fn hook_at(&mut self, terminal: &TerminalId, call: HookCall, at_ms: u64) {
+    fn hook_at(&mut self, terminal: &TerminalId, pids: Vec<u32>, call: HookCall, at_ms: u64) {
         let event = HookEvent {
             terminal: terminal.clone(),
+            pids,
             call,
         };
         let out = self.workspace.hook(event, at_ms);
@@ -597,7 +601,8 @@ impl Inputs {
             event: event.to_string(),
             payload: as_the_plugin_sends(&payload),
         };
-        self.hook_at(&log.terminal, call, at_ms);
+        let pids = vec![log.pid];
+        self.hook_at(&log.terminal, pids, call, at_ms);
     }
 
     fn submit(&mut self, log: &AgentLog, minutes_ago: u64, prompt: &str) {
@@ -667,10 +672,10 @@ impl Inputs {
         self.tool_ran(log, minutes_ago, payload);
     }
 
-    fn sent(&mut self, log: &AgentLog, minutes_ago: u64, to: &str, text: &str) {
+    fn sent(&mut self, log: &AgentLog, minutes_ago: u64, to: &str, text: &str, summary: &str) {
         let payload = json!({
             "tool_name": "SendMessage",
-            "tool_input": { "to": to, "message": text },
+            "tool_input": { "to": to, "summary": summary, "message": text },
             "tool_response": { "success": true },
         });
         self.tool_ran(log, minutes_ago, payload);
@@ -893,10 +898,16 @@ fn session_at(index: usize) -> String {
 }
 
 fn agent_log(index: usize) -> AgentLog {
+    let row = index as u32;
     AgentLog {
         terminal: terminal_at(index),
         session_id: session_at(index),
+        pid: FIRST_AGENT_PID + row,
     }
+}
+
+fn address_of(log: &AgentLog) -> String {
+    format!("uds:/tmp/cc-socks/{}.sock", log.pid)
 }
 
 fn tool_input(tool: &str, text: &str) -> Value {
@@ -1006,7 +1017,7 @@ fn full_story(inputs: &mut Inputs, log: &AgentLog, retries: usize) {
         "Exit code 101\ntest shapes::faint_lines_meet ... FAILED",
     );
     inputs.step(log, 42, "Bash", "cargo test -p taco-terminal-view");
-    inputs.sent(log, 40, REVIEWER, FIXED_MESSAGE);
+    inputs.sent(log, 40, REVIEWER, FIXED_MESSAGE, FIXED_SUMMARY);
     let logo = checkout_file(CHECKOUT_IMAGE);
     inputs.share(log, 38, "image", "The logo before and after", &logo);
     inputs.asked(log, 30, "Now rebase it onto main.");
@@ -1074,19 +1085,19 @@ fn map_story(inputs: &mut Inputs, working: &AgentLog, needs: &AgentLog, done: &A
 
     let lock = Peer {
         name: Some(LOCK_NAME.to_string()),
-        address: Some(LOCK_ADDRESS.to_string()),
+        address: Some(address_of(working)),
     };
     let review = Peer {
         name: Some(REVIEW_NAME.to_string()),
-        address: Some(REVIEW_ADDRESS.to_string()),
+        address: Some(address_of(needs)),
     };
     let outside = Peer {
         name: Some(OUTSIDE_NAME.to_string()),
         address: Some(OUTSIDE_ADDRESS.to_string()),
     };
-    inputs.sent(working, 8, REVIEW_NAME, REVIEW_ASK);
+    inputs.sent(working, 8, REVIEW_NAME, REVIEW_ASK, REVIEW_ASK_SUMMARY);
     inputs.heard(needs, 8, &lock, REVIEW_ASK);
-    inputs.sent(needs, 7, LOCK_NAME, REVIEW_REPLY);
+    inputs.sent(needs, 7, LOCK_NAME, REVIEW_REPLY, REVIEW_REPLY_SUMMARY);
     inputs.heard(working, 7, &review, REVIEW_REPLY);
     inputs.heard(done, 6, &outside, OUTSIDE_MESSAGE);
 }

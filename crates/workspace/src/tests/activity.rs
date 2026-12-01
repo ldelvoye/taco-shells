@@ -1,6 +1,6 @@
 use taco_agents::{NOTE_TOOL, activity_tool_prefix};
 use taco_protocol::{
-    ActivityEvent, ActivityKind, ActivityRequest, AgentMap, Author, HarnessId, HookCall,
+    ActivityEvent, ActivityKind, ActivityRequest, AgentMap, Author, HarnessId, HookCall, MapPeer,
     SharedTarget, WorkspaceRequest,
 };
 
@@ -534,4 +534,32 @@ fn a_subagents_hooks_reach_the_window_and_the_saved_map() {
 
     let closed = exited(&mut relaunched, "t1");
     assert!(last_agent_map(&closed).agents.is_empty());
+
+    let mut pair = super::workspace();
+    ask(&mut pair, WorkspaceRequest::OpenTerminal { file: None });
+    let posted = |event: &str, payload: serde_json::Value| HookCall::AgentHook {
+        harness: claude(),
+        session_id: SESSION.into(),
+        event: event.into(),
+        payload: payload.to_string(),
+    };
+    let prompt = r#"<cross-session-message from="uds:/tmp/cc-socks/101.sock" from-name="code-a">
+Ready for review.
+</cross-session-message>"#;
+    let receipt = posted("UserPromptSubmit", serde_json::json!({ "prompt": prompt }));
+    hook_from(&mut pair, "t2", vec![202, 2], receipt, 0);
+    let send = posted(
+        "PostToolUse",
+        serde_json::json!({
+            "tool_name": "SendMessage",
+            "tool_input": { "to": "uds:/tmp/cc-socks/202.sock", "message": "Ready for review." },
+            "tool_response": { "success": true },
+        }),
+    );
+    let sent_out = hook_from(&mut pair, "t1", vec![101, 1], send, 10);
+    let talks = last_agent_map(&sent_out).talks;
+    assert_eq!(talks.len(), 1);
+    assert_eq!(talks[0].terminal, id("t1"));
+    assert_eq!(talks[0].peer, MapPeer::Terminal(id("t2")));
+    assert_eq!(talks[0].messages.len(), 1);
 }

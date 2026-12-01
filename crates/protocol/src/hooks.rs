@@ -14,6 +14,9 @@ pub struct HookMessage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HookEvent {
     pub terminal: TerminalId,
+    /// The process ids the post carried, the hook's parent first.
+    #[serde(default)]
+    pub pids: Vec<u32>,
     pub call: HookCall,
 }
 

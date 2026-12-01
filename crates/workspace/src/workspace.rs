@@ -243,7 +243,10 @@ impl Workspace {
     pub fn hook(&mut self, event: HookEvent, now_ms: u64) -> Vec<Outbound> {
         let mut out = Vec::new();
         if self.holds(&event.terminal) {
-            self.apply_hook(&event.terminal, event.call, now_ms, &mut out);
+            let learned = self.agent_map.seen(&event.terminal, &event.pids, now_ms);
+            let applied = self.apply_hook(&event.terminal, event.call, now_ms, &mut out);
+            let change = learned.max(applied);
+            self.publish_agent_map(change, &mut out);
         }
         self.finish(now_ms, &mut out);
         out
@@ -635,7 +638,7 @@ impl Workspace {
         call: HookCall,
         now_ms: u64,
         out: &mut Vec<Outbound>,
-    ) {
+    ) -> Change {
         match call {
             HookCall::AgentStart {
                 harness,
@@ -670,10 +673,10 @@ impl Workspace {
                 }
                 self.signal(terminal, &harness, &session_id, signal, now_ms);
                 let replaced = session_before.is_some_and(|before| before != session_id.as_str());
-                if replaced {
-                    let change = self.agent_map.session_ended(terminal, now_ms);
-                    self.publish_agent_map(change, out);
+                if !replaced {
+                    return Change::None;
                 }
+                self.agent_map.session_ended(terminal, now_ms)
             }
             HookCall::AgentEnd {
                 harness,
@@ -681,8 +684,7 @@ impl Workspace {
             } => {
                 self.sessions.record_end(terminal, &harness, &session_id);
                 self.signal(terminal, &harness, &session_id, AgentSignal::End, now_ms);
-                let change = self.agent_map.session_ended(terminal, now_ms);
-                self.publish_agent_map(change, out);
+                self.agent_map.session_ended(terminal, now_ms)
             }
             HookCall::AgentState {
                 harness,
@@ -690,6 +692,7 @@ impl Workspace {
                 signal,
             } => {
                 self.signal(terminal, &harness, &session_id, signal, now_ms);
+                Change::None
             }
             HookCall::AgentHook {
                 harness,
@@ -698,7 +701,7 @@ impl Workspace {
                 payload,
             } => {
                 let Some(agent) = harness_of(&harness.0) else {
-                    return;
+                    return Change::None;
                 };
                 if let Some(question) = agent.question_of(&event, &payload) {
                     apply_question(&mut self.rows, terminal, &session_id, question);
@@ -720,7 +723,7 @@ impl Workspace {
                     );
                     out.extend(logged);
                 }
-                self.publish_agent_map(change, out);
+                change
             }
         }
     }

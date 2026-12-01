@@ -2,15 +2,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Canvas, Context, Div, FontWeight, InteractiveElement, Length, ParentElement, Path,
-    PathBuilder, Pixels, Point, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
-    point, px,
+    AnyElement, App, Bounds, Canvas, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    Length, ParentElement, Path, PathBuilder, Pixels, Point, Stateful, StatefulInteractiveElement,
+    Styled, Window, canvas, div, point, px,
 };
 use taco_protocol::{AgentMap, RowState, TerminalId};
 
-use super::camera::{Camera, LABEL_ZOOM};
+use super::camera::{Camera, DIGEST_ZOOM, LABEL_ZOOM};
 use super::scene::{
-    BOX_HEIGHT, BOX_MAX_WIDTH, BoxKey, DOT_SIZE, Scene, SceneBadge, SceneBox, SceneDot, SceneLine,
+    BOX_HEIGHT, BOX_MAX_WIDTH, BOX_MIN_WIDTH, BoxKey, CUT_MARK, DOT_SIZE, Scene, SceneBadge,
+    SceneBox, SceneDot, SceneLine,
 };
 use crate::look::{Look, MARK_SIZE};
 use crate::terminal_list::sized_state_mark;
@@ -20,7 +21,7 @@ mod controls;
 mod full;
 mod tooltips;
 
-use controls::{BUTTONS_BAND, hint, with_gestures, zoom_buttons};
+use controls::{BUTTONS_BAND, HINT_BAND, hint, with_gestures, zoom_buttons};
 pub(crate) use full::full_view;
 use tooltips::{badge_tip, box_tip, dot_tip, with_tip};
 
@@ -32,7 +33,6 @@ const SOLID_WIDTH: f32 = 1.0;
 const SOLID_ALPHA: f32 = 0.55;
 const DASHED_WIDTH: f32 = 1.2;
 const DASH: f32 = 3.0;
-const BOX_MIN_WIDTH: f32 = 72.0;
 const BOX_RADIUS: f32 = 8.0;
 const BOX_PADDING_LEFT: f32 = 10.0;
 const BOX_PADDING_RIGHT: f32 = 10.0;
@@ -40,13 +40,21 @@ const BOX_GAP: f32 = 7.0;
 const BOX_TEXT_SIZE: f32 = 12.0;
 const BADGE_SIZE: f32 = 16.0;
 const BADGE_TEXT_SIZE: f32 = 10.0;
+const DIGEST_TEXT_SIZE: f32 = 10.5;
+const DIGEST_HEIGHT: f32 = 18.0;
+const DIGEST_RADIUS: f32 = 8.0;
+const DIGEST_PADDING_X: f32 = 6.0;
+const DIGEST_CHARACTERS: usize = 32;
+// A digest scales with the map between this and 1, so it stays readable zoomed out and never outgrows the boxes.
+const DIGEST_SMALLEST_SCALE: f32 = 0.8;
+// Wider than any cut digest, so the pill inside is centred on its line's middle.
+const DIGEST_SPOT_WIDTH: f32 = 280.0;
 const LABEL_TEXT_SIZE: f32 = 8.5;
 // From a dot's centre to the near end of its label.
 const LABEL_GAP: f32 = 13.0;
 const LABEL_WIDTH: f32 = 160.0;
 const LABEL_HEIGHT: f32 = 14.0;
 const LABEL_CHARACTERS: usize = 26;
-const CUT_MARK: &str = "…";
 const NO_SUBAGENTS: &str = "No subagents";
 const ONE_SUBAGENT: &str = "1 subagent";
 
@@ -150,7 +158,7 @@ pub(crate) fn cluster_camera(
     terminal: &TerminalId,
     size: (f32, f32),
 ) -> Option<Camera> {
-    let clear = (size.0, size.1 - BUTTONS_BAND);
+    let clear = (size.0, size.1 - BUTTONS_BAND - HINT_BAND);
     let fitted = Camera::fitting_cluster(scene, terminal, clear)?;
     let below = fitted.moved_by(0.0, BUTTONS_BAND);
     Some(below)
@@ -158,7 +166,7 @@ pub(crate) fn cluster_camera(
 
 /// The camera on every agent, fitted below the map's buttons.
 pub(crate) fn everything_camera(scene: &Scene, size: (f32, f32)) -> Camera {
-    let clear = (size.0, size.1 - BUTTONS_BAND);
+    let clear = (size.0, size.1 - BUTTONS_BAND - HINT_BAND);
     let fitted = Camera::fitting(scene, clear);
     fitted.moved_by(0.0, BUTTONS_BAND)
 }
@@ -309,6 +317,7 @@ fn box_element(
         });
         shown = shown.cursor_pointer().on_click(select);
     }
+    // Wider than any box, so the box inside is centred on its point.
     let spot = placed(centre, BOX_MAX_WIDTH * zoom, BOX_HEIGHT * zoom);
     spot.flex().justify_center().child(shown)
 }
@@ -370,14 +379,14 @@ fn dot_element(
     with_tip(shown, tip, look)
 }
 
-fn badge_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
+fn count_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
     let look = input.look;
     let zoom = input.camera.zoom;
     let centre = input.camera.to_screen((badge.x, badge.y));
     let size = BADGE_SIZE * zoom;
     let number = badge.talk.to_string();
     let id = part_id(input, "talk", &number);
-    let shown = placed(centre, size, size)
+    placed(centre, size, size)
         .id(id)
         .flex()
         .items_center()
@@ -388,7 +397,49 @@ fn badge_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
         .bg(look.panels)
         .text_size(px(BADGE_TEXT_SIZE * zoom))
         .text_color(look.secondary_text)
-        .child(badge.count.to_string());
+        .child(badge.count.to_string())
+}
+
+fn digest_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
+    let look = input.look;
+    let number = badge.talk.to_string();
+    let id = part_id(input, "talk", &number);
+    let text = cut(&badge.digest, DIGEST_CHARACTERS);
+    let scale = input.camera.zoom.clamp(DIGEST_SMALLEST_SCALE, 1.0);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(DIGEST_HEIGHT * scale))
+        .px(px(DIGEST_PADDING_X * scale))
+        .rounded(px(DIGEST_RADIUS * scale))
+        .border_1()
+        .border_color(look.hairline)
+        .bg(look.panels)
+        .whitespace_nowrap()
+        .text_size(px(DIGEST_TEXT_SIZE * scale))
+        .text_color(look.secondary_text)
+        .child(text)
+}
+
+fn badge_element(badge: &SceneBadge, input: &MapInput) -> AnyElement {
+    if input.camera.zoom < DIGEST_ZOOM {
+        let count = count_element(badge, input);
+        let tipped = with_talk_tip(count, badge, input);
+        return tipped.into_any_element();
+    }
+    let pill = digest_element(badge, input);
+    let tipped = with_talk_tip(pill, badge, input);
+    let centre = input.camera.to_screen((badge.x, badge.y));
+    let spot = placed(centre, DIGEST_SPOT_WIDTH, DIGEST_HEIGHT);
+    spot.flex()
+        .justify_center()
+        .child(tipped)
+        .into_any_element()
+}
+
+fn with_talk_tip(shown: Stateful<Div>, badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
+    let look = input.look;
     let talk_index = badge.talk;
     let talk_kept = input.map.talks.get(talk_index).is_some();
     if !talk_kept {

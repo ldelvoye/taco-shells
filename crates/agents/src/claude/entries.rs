@@ -23,6 +23,8 @@ pub(super) const MAX_WRITTEN_CHARACTERS: usize = 8_000;
 pub(super) const MAX_NOW_CHARACTERS: usize = 300;
 // A failed step shows the first line of its error, this long at most.
 pub(super) const MAX_FAILURE_CHARACTERS: usize = 200;
+// A sent message's summary, the sender's few words on what it is about, keeps this many characters.
+pub(super) const MAX_SUMMARY_CHARACTERS: usize = 120;
 const FAILED_WITHOUT_ERROR: &str = "Failed";
 // How a failed command's error starts, before its own message on the next line.
 const EXIT_CODE_PREFIX: &str = "Exit code ";
@@ -49,6 +51,7 @@ const NEVER_STEPS: &[&str] = &["SubagentHandback"];
 const MESSAGE_TOOLS: &[&str] = &["SendMessage", "CrossSessionMessage"];
 // How a session's address starts, as opposed to a name.
 const SESSION_ADDRESS_PREFIX: &str = "uds:";
+const SESSION_SOCKET_EXTENSION: &str = ".sock";
 
 const CHANGING_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
 pub(super) const CHANGED_PATHS: &[&str] = &["/tool_input/file_path", "/tool_input/notebook_path"];
@@ -220,6 +223,18 @@ fn attribute(attributes: &str, name: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+fn pid_of(address: &str) -> Option<u32> {
+    let path = address.strip_prefix(SESSION_ADDRESS_PREFIX)?;
+    let file_name = Path::new(path).file_name()?;
+    let socket = file_name.to_str()?;
+    let digits = socket.strip_suffix(SESSION_SOCKET_EXTENSION)?;
+    let all_digits = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    if !all_digits {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 fn asked(text: &str, turn: &Option<String>) -> Option<EntryRead> {
     let text = written(text, MAX_WRITTEN_CHARACTERS)?;
     let turn = turn.clone();
@@ -261,9 +276,18 @@ fn message_in(attributes: &str, body: &str, turn: &Option<String>) -> Option<Ent
         name: attribute(attributes, "from-name"),
         address: attribute(attributes, "from"),
     };
+    let mut pid = None;
+    if let Some(address) = &from.address {
+        pid = pid_of(address);
+    }
     let text = written(body, MAX_WRITTEN_CHARACTERS)?;
     let turn = turn.clone();
-    Some(EntryRead::MessageIn { from, text, turn })
+    Some(EntryRead::MessageIn {
+        from,
+        pid,
+        text,
+        turn,
+    })
 }
 
 fn unindented(line: &str) -> &str {
@@ -371,19 +395,24 @@ fn message_out(parsed: &Value, context: StepContext) -> Option<EntryRead> {
     }
     let to = text_at(parsed, "/tool_input/to")?;
     let text = written_at(parsed, "/tool_input/message", MAX_WRITTEN_CHARACTERS)?;
+    let summary = written_at(parsed, "/tool_input/summary", MAX_SUMMARY_CHARACTERS);
     let is_address = to.starts_with(SESSION_ADDRESS_PREFIX);
     let mut peer = Peer {
         name: None,
         address: None,
     };
+    let mut pid = None;
     if is_address {
+        pid = pid_of(&to);
         peer.address = Some(to);
     } else {
         peer.name = Some(to);
     }
     Some(EntryRead::MessageOut {
         to: peer,
+        pid,
         text,
+        summary,
         context,
     })
 }
@@ -703,11 +732,13 @@ mod tests {
             },
             EntryRead::MessageIn {
                 from: peer("code-83", "uds:/tmp/cc-socks/9873.sock"),
+                pid: Some(9873),
                 text: "Review #155.".into(),
                 turn: turn.clone(),
             },
             EntryRead::MessageIn {
                 from: peer("code-f1", "uds:/tmp/cc-socks/9879.sock"),
+                pid: Some(9879),
                 text: "Route is up.".into(),
                 turn: turn.clone(),
             },
@@ -725,6 +756,18 @@ mod tests {
             panic!("an unclosed tag is the user's own text");
         };
         assert!(text.starts_with("<cross-session-message"));
+        let pid_from = |attributes: &str| {
+            let prompt = format!("<cross-session-message{attributes}>hi</cross-session-message>");
+            let payload = serde_json::json!({ "prompt": prompt });
+            let Some(EntryRead::MessageIn { pid, .. }) =
+                one_entry("UserPromptSubmit", &payload.to_string())
+            else {
+                panic!("a message from {attributes:?} is received");
+            };
+            pid
+        };
+        assert_eq!(pid_from(r#" from="uds:/tmp/x.sock" from-name="x""#), None);
+        assert_eq!(pid_from(r#" from-name="code-83""#), None);
 
         let sent = |to: &str, success: bool| {
             serde_json::json!({
@@ -753,19 +796,39 @@ mod tests {
                 name: Some("code-78".into()),
                 address: None,
             },
+            pid: None,
             text: "ack".into(),
+            summary: Some("s".into()),
             context: context.clone(),
         };
         assert_eq!(
             read_entries("PostToolUse", &sent("code-78", true)),
             vec![to_name]
         );
-        let Some(EntryRead::MessageOut { to, .. }) =
-            one_entry("PostToolUse", &sent("uds:/tmp/cc-socks/1.sock", true))
+        let from_an_older_plugin = serde_json::json!({
+            "tool_name": "SendMessage",
+            "tool_input": { "to": "code-78", "message": "ack" },
+            "tool_response": { "success": true },
+        });
+        let Some(EntryRead::MessageOut { summary, .. }) =
+            one_entry("PostToolUse", &from_an_older_plugin.to_string())
+        else {
+            panic!("a message with no summary is still sent");
+        };
+        assert_eq!(summary, None);
+        let Some(EntryRead::MessageOut { to, pid, .. }) =
+            one_entry("PostToolUse", &sent("uds:/tmp/cc-socks/9873.sock", true))
         else {
             panic!("a message to an address is sent");
         };
-        assert_eq!(to.address.as_deref(), Some("uds:/tmp/cc-socks/1.sock"));
+        assert_eq!(to.address.as_deref(), Some("uds:/tmp/cc-socks/9873.sock"));
+        assert_eq!(pid, Some(9873));
+        let Some(EntryRead::MessageOut { pid, .. }) =
+            one_entry("PostToolUse", &sent("uds:/tmp/x.sock", true))
+        else {
+            panic!("a message to any address is sent");
+        };
+        assert_eq!(pid, None);
         let by_its_older_name = sent("code-78", true).replace("SendMessage", "CrossSessionMessage");
         let Some(EntryRead::MessageOut { .. }) = one_entry("PostToolUse", &by_its_older_name)
         else {
