@@ -81,6 +81,9 @@ pub struct LookBox {
     pub name: String,
     pub outside: bool,
     pub state: Option<RowState>,
+    /// The tab group it sits in, by name.
+    #[serde(default)]
+    pub group: Option<String>,
     pub x: f32,
     pub y: f32,
     pub width: f32,

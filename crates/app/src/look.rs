@@ -22,6 +22,7 @@ const OTHER_AGENT_INK: [u32; 2] = [0x8E4A9E, 0xC08AD6];
 const WORKING_TEXT: [u32; 2] = [0xA8570A, 0xF0A04A];
 const DONE_TEXT: [u32; 2] = [0x4F7A1F, 0x7FB239];
 const TINT_ALPHA: [f32; 2] = [0.14, 0.2];
+const GROUP_INK_ANSI: [usize; 6] = [4, 5, 6, 3, 2, 1];
 
 const VEIL_ALPHA: f32 = 0.05;
 const STRONG_VEIL_ALPHA: f32 = 0.09;
@@ -49,13 +50,16 @@ pub struct Look {
     pub other_agent_ink: Hsla,
     pub working_text: Hsla,
     pub done_text: Hsla,
+    group_inks: [Hsla; 6],
     tint_alpha: f32,
 }
 
 impl Look {
     pub fn new(appearance: Appearance) -> Self {
-        let colors = palette_for(appearance).window;
+        let palette = palette_for(appearance);
+        let colors = palette.window;
         let text = hsla(colors.text);
+        let group_inks = GROUP_INK_ANSI.map(|index| hsla(palette.terminal.ansi[index]));
         let ink_index = match appearance {
             Appearance::Light => 0,
             Appearance::Dark => 1,
@@ -78,8 +82,14 @@ impl Look {
             other_agent_ink: rgb(OTHER_AGENT_INK[ink_index]).into(),
             working_text: rgb(WORKING_TEXT[ink_index]).into(),
             done_text: rgb(DONE_TEXT[ink_index]).into(),
+            group_inks,
             tint_alpha: TINT_ALPHA[ink_index],
         }
+    }
+
+    /// A tab group's colour on the map, by its place among the tab groups.
+    pub fn group_ink(&self, place: usize) -> Hsla {
+        self.group_inks[place % self.group_inks.len()]
     }
 
     /// A light wash of a color, behind text in that color.

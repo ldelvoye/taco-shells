@@ -279,6 +279,7 @@ mod tests {
             name: "far".to_string(),
             state: None,
             width: 80.0,
+            group: None,
         };
         let dot = SceneDot {
             terminal: terminal("t1"),
@@ -294,6 +295,7 @@ mod tests {
             dots: vec![dot],
             lines: Vec::new(),
             badges: Vec::new(),
+            groups: Vec::new(),
         }
     }
 
