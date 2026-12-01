@@ -15,7 +15,8 @@ const GROUP_EDGE: f32 = 0.45;
 const GROUP_TEXT_SIZE: f32 = 11.0;
 // Wider than any name, so the name inside is centred on its point.
 const GROUP_LABEL_WIDTH: f32 = 240.0;
-const BRIDGE_WIDTH: f32 = 64.0;
+
+type WindowCorner = (Point<Pixels>, Point<Pixels>, Point<Pixels>);
 
 struct Pass {
     colour: Hsla,
@@ -35,22 +36,15 @@ pub(super) fn paint_regions(
         let ink = look.group_ink(group.place);
         let edge = mixed(ground, ink, GROUP_EDGE);
         let fill = mixed(ground, ink, GROUP_FILL);
-        let mut parts = Vec::new();
-        for part in &group.parts {
-            let mut corners = Vec::new();
-            for world in part {
-                corners.push(window_point(camera, *world, origin));
-            }
-            parts.push(corners);
-        }
-        let mut bridges = Vec::new();
-        for (from, to) in &group.bridges {
-            let start = window_point(camera, *from, origin);
-            let end = window_point(camera, *to, origin);
-            bridges.push((start, end));
+        let mut corners = Vec::new();
+        for corner in &group.outline {
+            let enter = window_point(camera, corner.enter, origin);
+            let at = window_point(camera, corner.at, origin);
+            let leave = window_point(camera, corner.leave, origin);
+            corners.push((enter, at, leave));
         }
 
-        // Each shape is drawn wider in the edge colour first, so the fill leaves an edge only around the whole region.
+        // The outline is drawn wider in the edge colour first, so the fill leaves a thin edge around it.
         let edged = Pass {
             colour: edge,
             border: GROUP_BORDER,
@@ -61,13 +55,7 @@ pub(super) fn paint_regions(
         };
         for pass in [edged, filled] {
             let padding = GROUP_PADDING * camera.zoom + pass.border;
-            let bridge_width = BRIDGE_WIDTH * camera.zoom + 2.0 * pass.border;
-            for corners in &parts {
-                paint_part(window, corners, 2.0 * padding, pass.colour);
-            }
-            for (start, end) in &bridges {
-                paint_bridge(window, *start, *end, bridge_width, pass.colour);
-            }
+            paint_outline(window, &corners, 2.0 * padding, pass.colour);
         }
     }
 }
@@ -112,30 +100,27 @@ fn round_stroke(width: f32) -> PathBuilder {
     PathBuilder::fill().with_style(PathStyle::Stroke(options))
 }
 
-fn paint_part(window: &mut Window, corners: &[Point<Pixels>], stroke_width: f32, colour: Hsla) {
+fn trace_outline(builder: &mut PathBuilder, corners: &[WindowCorner]) {
+    let Some((first, _, _)) = corners.first() else {
+        return;
+    };
+    builder.move_to(*first);
+    for (enter, at, leave) in corners {
+        builder.line_to(*enter);
+        builder.curve_to(*leave, *at);
+    }
+    builder.close();
+}
+
+fn paint_outline(window: &mut Window, corners: &[WindowCorner], stroke_width: f32, colour: Hsla) {
     let mut stroke = round_stroke(stroke_width);
-    stroke.add_polygon(corners, true);
+    trace_outline(&mut stroke, corners);
     let mut body = PathBuilder::fill();
-    body.add_polygon(corners, true);
+    trace_outline(&mut body, corners);
     if let Ok(path) = stroke.build() {
         window.paint_path(path, colour);
     }
     if let Ok(path) = body.build() {
-        window.paint_path(path, colour);
-    }
-}
-
-fn paint_bridge(
-    window: &mut Window,
-    start: Point<Pixels>,
-    end: Point<Pixels>,
-    width: f32,
-    colour: Hsla,
-) {
-    let mut line = round_stroke(width);
-    line.move_to(start);
-    line.line_to(end);
-    if let Ok(path) = line.build() {
         window.paint_path(path, colour);
     }
 }

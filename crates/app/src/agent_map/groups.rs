@@ -1,10 +1,12 @@
 use taco_protocol::TabGroupId;
 
-use super::geometry::{Point, convex_hull, mean_of};
+use super::geometry::{Corner, Point, convex_hull, rounded};
 use super::scene::{AgentBox, BOX_HEIGHT, BoxKey, SceneBox, SceneDot};
 
 // How far a region is drawn beyond its members, in world points.
-pub(crate) const GROUP_PADDING: f32 = 22.0;
+pub(crate) const GROUP_PADDING: f32 = 30.0;
+const GROUP_ROUND_DEPTH: f32 = 10.0;
+const GROUP_ROUND_MOST: f32 = 140.0;
 // The room kept above a region for its name.
 pub(crate) const GROUP_LABEL_GAP: f32 = 4.0;
 pub(crate) const GROUP_LABEL_HEIGHT: f32 = 16.0;
@@ -15,10 +17,8 @@ pub(crate) struct SceneGroup {
     pub(crate) id: TabGroupId,
     pub(crate) name: String,
     pub(crate) place: usize,
-    /// One outline per member agent: the convex hull of its box corners and its dots.
-    pub(crate) parts: Vec<Vec<Point>>,
-    /// One per member: from its box's centre to the group's centre.
-    pub(crate) bridges: Vec<(Point, Point)>,
+    /// The rounded corners of the smallest convex shape holding every member's box and dots, in order around it.
+    pub(crate) outline: Vec<Corner>,
     /// Where the name is written: the middle of the region's highest edge or point.
     pub(crate) label_at: Point,
 }
@@ -45,25 +45,18 @@ pub(crate) fn groups_in(
             continue;
         }
 
-        let mut parts = Vec::new();
-        let mut centres = Vec::new();
+        let mut points = Vec::new();
         for one in &shown {
-            let points = points_of(one, dots);
-            parts.push(convex_hull(&points));
-            centres.push((one.x, one.y));
+            points.extend(points_of(one, dots));
         }
-        let centre = mean_of(&centres);
-        let mut bridges = Vec::new();
-        for from in &centres {
-            bridges.push((*from, centre));
-        }
-        let label_at = label_over(&parts);
+        let hull = convex_hull(&points);
+        let outline = rounded(&hull, GROUP_ROUND_DEPTH, GROUP_ROUND_MOST);
+        let label_at = label_over(&hull);
         found.push(SceneGroup {
             id: own.id.clone(),
             name: own.name.clone(),
             place: own.place,
-            parts,
-            bridges,
+            outline,
             label_at,
         });
     }
@@ -89,14 +82,14 @@ fn points_of(one: &SceneBox, dots: &[SceneDot]) -> Vec<Point> {
     points
 }
 
-fn label_over(parts: &[Vec<Point>]) -> Point {
+fn label_over(hull: &[Point]) -> Point {
     let mut least_y = f32::INFINITY;
-    for (_, y) in parts.iter().flatten() {
+    for (_, y) in hull {
         least_y = least_y.min(*y);
     }
     let mut least_x = f32::INFINITY;
     let mut most_x = f32::NEG_INFINITY;
-    let highest = parts.iter().flatten().filter(|point| point.1 == least_y);
+    let highest = hull.iter().filter(|point| point.1 == least_y);
     for (x, _) in highest {
         least_x = least_x.min(*x);
         most_x = most_x.max(*x);
@@ -187,27 +180,23 @@ mod tests {
         let found = groups_in(&boxes, &dots, &grouped);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "billing");
-        let around_first = vec![
+        let around_both: Vec<Point> = vec![
             (-50.0, -15.0),
             (50.0, -15.0),
-            (50.0, 15.0),
+            (350.0, 25.0),
+            (350.0, 55.0),
             (30.0, 90.0),
             (-30.0, 70.0),
             (-50.0, 15.0),
         ];
-        let around_second = vec![(250.0, 25.0), (350.0, 25.0), (350.0, 55.0), (250.0, 55.0)];
-        assert_eq!(found[0].parts, vec![around_first, around_second]);
-        let bridges = vec![((0.0, 0.0), (150.0, 20.0)), ((300.0, 40.0), (150.0, 20.0))];
-        assert_eq!(found[0].bridges, bridges);
+        let mut round_both: Vec<Point> = found[0].outline.iter().map(|one| one.at).collect();
+        round_both.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut expected = around_both;
+        expected.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        assert_eq!(round_both, expected);
         assert_eq!(found[0].label_at, (0.0, -15.0));
         for corner in corners(&boxes[2]) {
-            assert!(
-                !found[0]
-                    .parts
-                    .iter()
-                    .flatten()
-                    .any(|point| *point == corner)
-            );
+            assert!(!found[0].outline.iter().any(|one| one.at == corner));
         }
 
         let moved_out = [
@@ -216,6 +205,17 @@ mod tests {
             member("c", None),
         ];
         let left_alone = members_by_group(&moved_out);
-        assert!(groups_in(&boxes, &dots, &left_alone).is_empty());
+        let alone = groups_in(&boxes, &dots, &left_alone);
+        assert_eq!(alone.len(), 1);
+        let around_first = vec![
+            (-50.0, -15.0),
+            (50.0, -15.0),
+            (50.0, 15.0),
+            (30.0, 90.0),
+            (-30.0, 70.0),
+            (-50.0, 15.0),
+        ];
+        let round_first: Vec<Point> = alone[0].outline.iter().map(|one| one.at).collect();
+        assert_eq!(round_first, around_first);
     }
 }

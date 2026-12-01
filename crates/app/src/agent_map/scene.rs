@@ -348,7 +348,6 @@ pub(crate) fn members_by_group(boxes: &[AgentBox]) -> Vec<Vec<&AgentBox>> {
             }
         }
     }
-    members.retain(|group| group.len() >= 2);
     members
 }
 
@@ -371,20 +370,19 @@ fn add_group_springs(members: &[Vec<&AgentBox>], springs: &mut Vec<Spring<BodyKe
 fn clusters_of(members: &[Vec<&AgentBox>], wanted: &[Wanted<BodyKey>]) -> Vec<Cluster<BodyKey>> {
     let mut clusters = Vec::new();
     for group in members {
-        let mut parts = Vec::new();
+        let mut bodies = Vec::new();
         for one in group {
-            let mut part = vec![BodyKey::Agent(one.terminal.clone())];
+            bodies.push(BodyKey::Agent(one.terminal.clone()));
             for body in wanted {
                 let BodyKey::Batch { terminal, .. } = &body.key else {
                     continue;
                 };
                 if *terminal == one.terminal {
-                    part.push(body.key.clone());
+                    bodies.push(body.key.clone());
                 }
             }
-            parts.push(part);
         }
-        clusters.push(Cluster { parts });
+        clusters.push(Cluster { bodies });
     }
     clusters
 }
@@ -825,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn grouped_agents_get_springs_sized_by_their_boxes_and_a_cluster_part_each() {
+    fn grouped_agents_get_springs_sized_by_their_boxes_and_a_cluster_per_group() {
         let in_group = |id: &str, place: usize| {
             Some(BoxGroup {
                 id: TabGroupId(id.to_string()),
@@ -871,15 +869,20 @@ mod tests {
         let halves = box_width(long_name) / 2.0 + box_width("t2") / 2.0;
         assert_eq!(only.length, GROUP_GAP + halves);
 
-        assert_eq!(bodies.clusters.len(), 1);
+        assert_eq!(bodies.clusters.len(), 2);
         let batch = BodyKey::Batch {
             terminal: terminal("t1"),
             parent: None,
             batch: 0,
         };
-        let first_part = vec![BodyKey::Agent(terminal("t1")), batch];
-        let second_part = vec![BodyKey::Agent(terminal("t2"))];
-        assert_eq!(bodies.clusters[0].parts, vec![first_part, second_part]);
+        let billing = vec![
+            BodyKey::Agent(terminal("t1")),
+            batch,
+            BodyKey::Agent(terminal("t2")),
+        ];
+        assert_eq!(bodies.clusters[0].bodies, billing);
+        let solo = vec![BodyKey::Agent(terminal("t3"))];
+        assert_eq!(bodies.clusters[1].bodies, solo);
 
         let scene = settled(&map, &boxes);
         let group_of = |name: &str| {
