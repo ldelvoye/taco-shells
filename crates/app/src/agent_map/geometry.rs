@@ -8,7 +8,7 @@ pub(crate) struct Corner {
     pub(crate) leave: Point,
 }
 
-/// The corners of a convex outline, each cut back along its two edges so the curve through it stays within `depth` of the corner.
+/// The corners of a convex hull, rounded so each curve stays within `depth` of its point and no cut is longer than `most`.
 pub(crate) fn rounded(outline: &[Point], depth: f32, most: f32) -> Vec<Corner> {
     let mut corners = Vec::new();
     if outline.len() < 3 {
@@ -28,15 +28,24 @@ pub(crate) fn rounded(outline: &[Point], depth: f32, most: f32) -> Vec<Corner> {
         let after = outline[(index + 1) % count];
         let d_in = distance_between(*at, before);
         let d_out = distance_between(*at, after);
+        if d_in <= 0.0 || d_out <= 0.0 {
+            corners.push(Corner {
+                enter: *at,
+                at: *at,
+                leave: *at,
+            });
+            continue;
+        }
         let u_in = ((before.0 - at.0) / d_in, (before.1 - at.1) / d_in);
         let u_out = ((after.0 - at.0) / d_out, (after.1 - at.1) / d_out);
 
         let mut cut = most.min(d_in / 2.0).min(d_out / 2.0);
         let alignment = u_in.0 * u_out.0 + u_in.1 * u_out.1;
         let half_cos = ((1.0 + alignment) / 2.0).sqrt();
+        // Edges that double back give no curve to bound.
         if half_cos >= 1e-3 {
-            // The curve passes cut * half_cos / 2 from the corner, which the region's padding has to cover.
-            cut = cut.min(2.0 * depth / half_cos);
+            let deepest_cut = 2.0 * depth / half_cos;
+            cut = cut.min(deepest_cut);
         }
         corners.push(Corner {
             enter: (at.0 + u_in.0 * cut, at.1 + u_in.1 * cut),
@@ -165,7 +174,7 @@ mod tests {
     #[test]
     fn a_rounded_corner_is_cut_by_the_smallest_of_its_limits_and_its_curve_stays_within_depth() {
         let square = |side: f32| [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)];
-        let nearest_curve_point = |corner: &Corner| {
+        let curve_middle = |corner: &Corner| {
             let sum_x = corner.enter.0 + 2.0 * corner.at.0 + corner.leave.0;
             let sum_y = corner.enter.1 + 2.0 * corner.at.1 + corner.leave.1;
             (sum_x / 4.0, sum_y / 4.0)
@@ -186,7 +195,7 @@ mod tests {
 
         for (corners, depth) in [(&generous, 100.0), (&tight, 5.0), (&capped, 100.0)] {
             for corner in corners {
-                let nearest = nearest_curve_point(corner);
+                let nearest = curve_middle(corner);
                 let from_corner = distance_between(nearest, corner.at);
                 assert!(from_corner <= depth + 1e-3);
             }

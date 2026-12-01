@@ -29,7 +29,7 @@ mod regions;
 mod tooltips;
 
 use controls::{BUTTONS_BAND, map_buttons, with_gestures};
-use flows::{FLOW_ALPHA, flow_paths};
+use flows::{FLOW_ALPHA, flow_path};
 pub(crate) use full::full_view;
 use regions::{group_label, paint_regions};
 use tooltips::with_tip;
@@ -213,7 +213,7 @@ fn lines_canvas(input: &MapInput) -> Canvas<()> {
             if flow != Flow::Still {
                 let from = window_point(camera, line.from, bounds.origin);
                 let to = window_point(camera, line.to, bounds.origin);
-                for path in flow_paths(from, to, flow, phase) {
+                if let Some(path) = flow_path(from, to, flow, phase) {
                     window.paint_path(path, marching);
                 }
                 continue;

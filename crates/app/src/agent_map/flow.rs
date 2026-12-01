@@ -16,7 +16,7 @@ pub(crate) enum Flow {
     Backward,
 }
 
-/// How a line is drawn while this terminal, or this subagent of it, is selected.
+/// How a line is drawn for the selected terminal, or for the subagent the log is narrowed to when there is one.
 pub(crate) fn flow_of(
     line: &SceneLine,
     map: &AgentMap,
@@ -57,6 +57,10 @@ pub(crate) fn any_flows(
 
 /// The dashes of a marching line of this length, as distances from its start; `phase` is how far the pattern has moved.
 pub(crate) fn dashes(length: f32, phase: f32) -> Vec<(f32, f32)> {
+    // A length with no end would never finish the walk below.
+    if !length.is_finite() {
+        return Vec::new();
+    }
     let period = FLOW_DASH + FLOW_GAP;
     let shift = phase.rem_euclid(period);
     let mut found = Vec::new();
@@ -103,6 +107,7 @@ fn talk_flow(map: &AgentMap, index: usize, terminal: &TerminalId) -> Flow {
     let Some(newest) = talk.messages.last() else {
         return Flow::Still;
     };
+    // From the sender to the receiver, whichever of the two is selected: the line runs from the talk's own terminal.
     if newest.from_terminal {
         return Flow::Forward;
     }
@@ -183,6 +188,11 @@ mod tests {
         assert_eq!(flow(&between, &answered), Flow::Backward);
         let past_the_end = map_with(Vec::new());
         assert_eq!(flow(&between, &past_the_end), Flow::Still);
+
+        let b = terminal("b");
+        let from_the_peer = |line: &SceneLine, map: &AgentMap| flow_of(line, map, Some(&b), None);
+        assert_eq!(from_the_peer(&between, &map), Flow::Forward);
+        assert_eq!(from_the_peer(&between, &answered), Flow::Backward);
 
         let narrowed = (a.clone(), "s1".to_string());
         let narrow = |line: &SceneLine| flow_of(line, &map, Some(&a), Some(&narrowed));
