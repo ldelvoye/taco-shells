@@ -9,6 +9,7 @@ use taco_rules::selected_terminal;
 
 use super::WindowView;
 use crate::agent_map::camera::Camera;
+use crate::agent_map::flow::{FLOW_DASH, FLOW_GAP, any_flows};
 use crate::agent_map::layout::Layout;
 use crate::agent_map::look::Viewed;
 use crate::agent_map::scene::{AgentBox, BodyKey, BoxGroup, Scene, bodies_for, scene_of};
@@ -17,6 +18,8 @@ use crate::motion::progress;
 use crate::row_name::row_name;
 
 const GLIDE_TIME: Duration = Duration::from_millis(350);
+const FLOW_STEPS: u32 = 8;
+const FLOW_TICK: Duration = Duration::from_millis(60);
 const TICKS_PER_FRAME: usize = 2;
 // More than the 216 steps a layout takes to cool from a wake.
 const SETTLE_TICKS: usize = 600;
@@ -83,6 +86,8 @@ pub(super) struct MapState {
     pub(super) full_open: bool,
     /// The subagent the log is narrowed to, by its terminal and id.
     narrowed: Option<(TerminalId, String)>,
+    // Counted in steps, not read from the clock, so the same render arguments give the same image.
+    flow_steps: u32,
 }
 
 impl MapPlace {
@@ -188,7 +193,12 @@ impl MapState {
             full: PlaceState::new(),
             full_open: false,
             narrowed: None,
+            flow_steps: 0,
         }
+    }
+
+    fn drawn_last_frame(&self) -> bool {
+        self.pinned.recorded.seen.get() || self.full.recorded.seen.get()
     }
 
     fn place(&self, place: MapPlace) -> &PlaceState {
@@ -365,11 +375,49 @@ impl WindowView {
         settling || pinned_gliding || full_gliding
     }
 
+    pub(super) fn sync_flow(
+        &mut self,
+        drawn: &DrawnState,
+        reduce_motion: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = selected_terminal(drawn.arrangement.as_ref());
+        let lines = &self.map.scene.lines;
+        let moving = any_flows(
+            lines,
+            &self.activity.map,
+            selected,
+            self.map.narrowed.as_ref(),
+        );
+        let wanted = moving && self.map.drawn_last_frame() && !reduce_motion;
+        if !wanted {
+            self.flow_ticker = None;
+            return;
+        }
+        if self.flow_ticker.is_some() {
+            return;
+        }
+        let ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FLOW_TICK).await;
+                let stepped = this.update(cx, |view, cx| {
+                    view.map.flow_steps = view.map.flow_steps.wrapping_add(1);
+                    cx.notify();
+                });
+                if stepped.is_err() {
+                    return;
+                }
+            }
+        });
+        self.flow_ticker = Some(ticker);
+    }
+
     /// What a map is drawn from; none for the pinned map while no agent has a box.
     pub(super) fn map_input<'a>(
         &'a self,
         place: MapPlace,
         selected: Option<&'a TerminalId>,
+        reduce_motion: bool,
     ) -> Option<MapInput<'a>> {
         let pinned_without_box = place == MapPlace::Pinned && self.map.scene.boxes.is_empty();
         if pinned_without_box {
@@ -381,6 +429,13 @@ impl WindowView {
             None => (Rc::new(UNMEASURED_SCENE), UNMEASURED_CAMERA),
         };
         let now_line = self.activity.log.board.now.as_deref();
+        let mut flow_phase = 0.0;
+        if !reduce_motion {
+            let step = (self.map.flow_steps % FLOW_STEPS) as f32;
+            let period = FLOW_DASH + FLOW_GAP;
+            let per_step = period / FLOW_STEPS as f32;
+            flow_phase = step * per_step;
+        }
         Some(MapInput {
             place,
             scene,
@@ -391,6 +446,7 @@ impl WindowView {
             now_line,
             recorded: drawing.recorded.clone(),
             look: &self.look,
+            flow_phase,
         })
     }
 

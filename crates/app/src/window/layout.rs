@@ -135,7 +135,7 @@ impl WindowView {
                 if let Some(terminal) = terminal {
                     agent_row = drawn.agent_rows.get(terminal);
                 }
-                let map = self.map_input(MapPlace::Pinned, terminal);
+                let map = self.map_input(MapPlace::Pinned, terminal, cx.reduce_motion());
                 let narrowed = self.narrowed_subagent();
                 let input = ActivityInput {
                     terminal,
@@ -203,7 +203,7 @@ impl WindowView {
             }
             None if self.map.full_open => {
                 let selected = selected_terminal(drawn.arrangement.as_ref());
-                if let Some(input) = self.map_input(MapPlace::Full, selected) {
+                if let Some(input) = self.map_input(MapPlace::Full, selected, reduce_motion) {
                     terminal = terminal.child(full_view(&input, cx));
                 }
             }

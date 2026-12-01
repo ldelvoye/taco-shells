@@ -84,6 +84,7 @@ pub struct WindowView {
     arrangement: ArrangementState,
     _following: Task<()>,
     _clock: Task<()>,
+    flow_ticker: Option<Task<()>>,
     keyboard: KeyboardState,
     dismissed: HashSet<Dismissal>,
     /// The runtime's terminals, drawn in the middle; none while the window runs on fixtures.
@@ -217,6 +218,7 @@ impl WindowView {
             arrangement,
             _following: following,
             _clock: clock,
+            flow_ticker: None,
             keyboard,
             dismissed: HashSet::new(),
             terminals,
@@ -430,6 +432,7 @@ impl Render for WindowView {
         if self.sync_map(&drawn, now, reduce_motion) {
             window.request_animation_frame();
         }
+        self.sync_flow(&drawn, reduce_motion, cx);
         self.close_opened_elsewhere(&drawn);
         // Once no drag is under way, there is nothing to mark and no panel on the move.
         if !cx.has_active_drag() {

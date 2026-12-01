@@ -9,6 +9,7 @@ use gpui::{
 use taco_protocol::{AgentMap, RowState, TerminalId};
 
 use super::camera::{Camera, DIGEST_ZOOM, LABEL_ZOOM};
+use super::flow::{Flow, flow_of};
 use super::pills::{
     DIGEST_CHARACTERS, DIGEST_HEIGHT, DIGEST_PADDING_X, DIGEST_RADIUS, DIGEST_SMALLEST_SCALE,
     DIGEST_TEXT_SIZE, pill_reads,
@@ -22,11 +23,13 @@ use crate::terminal_list::sized_state_mark;
 use crate::window::{MapPlace, WindowView};
 
 mod controls;
+mod flows;
 mod full;
 mod regions;
 mod tooltips;
 
 use controls::{BUTTONS_BAND, map_buttons, with_gestures};
+use flows::{FLOW_ALPHA, flow_paths};
 pub(crate) use full::full_view;
 use regions::{group_label, paint_regions};
 use tooltips::with_tip;
@@ -71,6 +74,7 @@ pub(crate) struct MapInput<'a> {
     pub(crate) now_line: Option<&'a str>,
     pub(crate) recorded: Rc<Recorded>,
     pub(crate) look: &'a Look,
+    pub(crate) flow_phase: f32,
 }
 
 /// What a map's drawing records each frame for the window to read.
@@ -187,6 +191,11 @@ fn lines_canvas(input: &MapInput) -> Canvas<()> {
     let solid = input.look.secondary_text.opacity(SOLID_ALPHA);
     let dashed = input.look.secondary_text;
     let look = input.look.clone();
+    let marching = input.look.text.opacity(FLOW_ALPHA);
+    let map = input.map.clone();
+    let selected = input.selected.cloned();
+    let narrowed = input.narrowed.cloned();
+    let phase = input.flow_phase;
     let recorded = input.recorded.clone();
     let record = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
         let resized = recorded.bounds.get().size != bounds.size;
@@ -200,6 +209,15 @@ fn lines_canvas(input: &MapInput) -> Canvas<()> {
     let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
         paint_regions(&scene, camera, &look, bounds.origin, window);
         for line in &scene.lines {
+            let flow = flow_of(line, &map, selected.as_ref(), narrowed.as_ref());
+            if flow != Flow::Still {
+                let from = window_point(camera, line.from, bounds.origin);
+                let to = window_point(camera, line.to, bounds.origin);
+                for path in flow_paths(from, to, flow, phase) {
+                    window.paint_path(path, marching);
+                }
+                continue;
+            }
             let Some(path) = line_path(line, camera, bounds.origin) else {
                 continue;
             };
