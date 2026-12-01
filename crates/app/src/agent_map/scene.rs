@@ -4,6 +4,7 @@ use taco_protocol::{
     AgentMap, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TabGroupId, TerminalId,
 };
 
+use super::geometry::Point;
 use super::groups::{SceneGroup, groups_in};
 use super::layout::{Cluster, Layout, Spring, Wanted};
 
@@ -43,7 +44,6 @@ const DIGEST_WORDS: usize = 6;
 pub(crate) const CUT_MARK: &str = "…";
 
 type BatchId = (Option<String>, u32);
-type Point = (f32, f32);
 
 /// What one simulated body stands for.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -210,7 +210,8 @@ pub(crate) fn scene_of(map: &AgentMap, boxes: &[AgentBox], layout: &Layout<BodyK
     let mut lines = solid_lines(map, &dots, layout);
     let (talk_lines, badges) = talk_links(map, layout, &scene_boxes);
     lines.extend(talk_lines);
-    let groups = groups_in(&scene_boxes, &dots, boxes);
+    let members = members_by_group(boxes);
+    let groups = groups_in(&scene_boxes, &dots, &members);
     Scene {
         boxes: scene_boxes,
         dots,
@@ -331,7 +332,7 @@ fn add_talks(
     }
 }
 
-fn members_by_group(boxes: &[AgentBox]) -> Vec<Vec<&AgentBox>> {
+pub(crate) fn members_by_group(boxes: &[AgentBox]) -> Vec<Vec<&AgentBox>> {
     let mut ids: Vec<&TabGroupId> = Vec::new();
     let mut members: Vec<Vec<&AgentBox>> = Vec::new();
     for one in boxes {
@@ -396,10 +397,7 @@ fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
                 let Some(one) = boxes.iter().find(|one| one.terminal == *terminal) else {
                     continue;
                 };
-                let mut group = None;
-                if let Some(own) = &one.group {
-                    group = Some(own.name.clone());
-                }
+                let group = one.group.as_ref().map(|own| own.name.clone());
                 found.push(SceneBox {
                     key: BoxKey::Agent(terminal.clone()),
                     x: body.x,
@@ -824,6 +822,74 @@ mod tests {
             nested_reach > top_reach,
             "nested at {nested_reach}, top-level at {top_reach}"
         );
+    }
+
+    #[test]
+    fn grouped_agents_get_springs_sized_by_their_boxes_and_a_cluster_part_each() {
+        let in_group = |id: &str, place: usize| {
+            Some(BoxGroup {
+                id: TabGroupId(id.to_string()),
+                name: id.to_string(),
+                place,
+            })
+        };
+        let long_name = "claude: rework the billing platform lock";
+        let boxes = [
+            AgentBox {
+                name: long_name.to_string(),
+                group: in_group("billing", 0),
+                ..agent_box("t1")
+            },
+            AgentBox {
+                group: in_group("billing", 0),
+                ..agent_box("t2")
+            },
+            AgentBox {
+                group: in_group("solo", 1),
+                ..agent_box("t3")
+            },
+            agent_box("t4"),
+        ];
+        let map = AgentMap {
+            agents: vec![MapAgent {
+                terminal: terminal("t1"),
+                subagents: vec![sub("s1", None, 0)],
+            }],
+            talks: Vec::new(),
+        };
+
+        let bodies = bodies_for(&map, &boxes);
+        let between_agents: Vec<_> = bodies
+            .springs
+            .iter()
+            .filter(|spring| is_box_key(&spring.from) && is_box_key(&spring.to))
+            .collect();
+        assert_eq!(between_agents.len(), 1);
+        let only = between_agents[0];
+        assert_eq!(only.from, BodyKey::Agent(terminal("t1")));
+        assert_eq!(only.to, BodyKey::Agent(terminal("t2")));
+        let halves = box_width(long_name) / 2.0 + box_width("t2") / 2.0;
+        assert_eq!(only.length, GROUP_GAP + halves);
+
+        assert_eq!(bodies.clusters.len(), 1);
+        let batch = BodyKey::Batch {
+            terminal: terminal("t1"),
+            parent: None,
+            batch: 0,
+        };
+        let first_part = vec![BodyKey::Agent(terminal("t1")), batch];
+        let second_part = vec![BodyKey::Agent(terminal("t2"))];
+        assert_eq!(bodies.clusters[0].parts, vec![first_part, second_part]);
+
+        let scene = settled(&map, &boxes);
+        let group_of = |name: &str| {
+            let key = BoxKey::Agent(terminal(name));
+            let found = scene.boxes.iter().find(|one| one.key == key).unwrap();
+            found.group.clone()
+        };
+        assert_eq!(group_of("t1").as_deref(), Some("billing"));
+        assert_eq!(group_of("t3").as_deref(), Some("solo"));
+        assert_eq!(group_of("t4"), None);
     }
 
     #[test]
