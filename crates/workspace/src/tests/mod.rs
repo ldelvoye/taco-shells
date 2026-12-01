@@ -200,8 +200,19 @@ fn ask(workspace: &mut Workspace, request: WorkspaceRequest) -> Vec<Outbound> {
 }
 
 fn hook(workspace: &mut Workspace, terminal: &str, call: HookCall, now_ms: u64) -> Vec<Outbound> {
+    hook_from(workspace, terminal, Vec::new(), call, now_ms)
+}
+
+fn hook_from(
+    workspace: &mut Workspace,
+    terminal: &str,
+    pids: Vec<u32>,
+    call: HookCall,
+    now_ms: u64,
+) -> Vec<Outbound> {
     let event = HookEvent {
         terminal: id(terminal),
+        pids,
         call,
     };
     workspace.hook(event, now_ms)

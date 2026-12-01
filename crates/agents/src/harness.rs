@@ -21,6 +21,8 @@ pub enum EntryRead {
     },
     MessageIn {
         from: Peer,
+        /// The process id of the sender's session, read from its address.
+        pid: Option<u32>,
         text: String,
         turn: Option<String>,
     },
@@ -30,7 +32,11 @@ pub enum EntryRead {
     },
     MessageOut {
         to: Peer,
+        /// The process id of the receiver's session, when it was sent to an address.
+        pid: Option<u32>,
         text: String,
+        /// The sender's few words on what the message is about.
+        summary: Option<String>,
         context: StepContext,
     },
     Note {

@@ -224,11 +224,13 @@ fn route_hooks(
     for routed in messages {
         match routed {
             Routed::Post(message) => {
-                let answered = resolve(message.pids);
+                let pids = message.pids.clone();
+                let answered = resolve(pids);
                 let answer = answered.recv_timeout(answer_wait);
                 if let Ok(Some(RuntimeAnswer::Terminal(Some(terminal)))) = answer {
                     let event = HookEvent {
                         terminal,
+                        pids: message.pids,
                         call: message.call,
                     };
                     deliver(event);
@@ -957,10 +959,12 @@ mod tests {
         let expected = vec![
             HookEvent {
                 terminal: terminal("terminal-a"),
+                pids: vec![1],
                 call: call("a"),
             },
             HookEvent {
                 terminal: terminal("terminal-b"),
+                pids: vec![3],
                 call: call("b"),
             },
         ];

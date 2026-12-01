@@ -3,10 +3,10 @@ use gpui::{
     AppContext, Context, Div, FontWeight, HighlightStyle, IntoElement, ParentElement, Render,
     Stateful, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
-use taco_protocol::{AgentMap, MapSubagent, MapTalk, TerminalId};
+use taco_protocol::{AgentMap, MapMessage, MapSubagent, MapTalk, TerminalId};
 
 use super::{cut, step_count, subagent_summary};
-use crate::agent_map::scene::{BoxKey, Scene, SceneBox, SceneDot, talk_ends};
+use crate::agent_map::scene::{BoxKey, Scene, SceneBox, SceneDot, digest_of, talk_ends};
 use crate::look::{FONT_FAMILY, Look};
 
 const TIP_TEXT_SIZE: f32 = 12.0;
@@ -18,6 +18,7 @@ const TIP_GAP: f32 = 4.0;
 // Keeps the card clear of the pointer it opens under.
 const TIP_OFFSET: f32 = 13.0;
 const TIP_CHARACTERS: usize = 200;
+const MESSAGE_TEXT_CHARACTERS: usize = 160;
 const MESSAGES_SHOWN: usize = 6;
 const ASKED_LEAD: &str = "Asked: ";
 const REPORTED_LEAD: &str = "Reported: ";
@@ -33,7 +34,15 @@ pub(super) struct Tip {
 enum TipLine {
     Plain(String),
     Muted(String),
-    Led { lead: String, text: String },
+    Led {
+        lead: String,
+        text: String,
+    },
+    Said {
+        lead: String,
+        digest: String,
+        text: Option<String>,
+    },
 }
 
 struct TipView {
@@ -135,7 +144,7 @@ pub(super) fn badge_tip(talk: &MapTalk, scene: &Scene) -> Tip {
         }
         let at = clock(message.at_ms);
         let lead = format!("{at} {sender}: ");
-        lines.push(led(&lead, &message.text));
+        lines.push(said(&lead, message));
     }
     Tip {
         title: format!("{own} and {peer}"),
@@ -147,22 +156,48 @@ fn line_element(line: &TipLine, look: &Look) -> Div {
     match line {
         TipLine::Plain(text) => div().child(text.clone()),
         TipLine::Muted(text) => div().text_color(look.secondary_text).child(text.clone()),
-        TipLine::Led { lead, text } => {
-            let whole = format!("{lead}{text}");
-            let muted = HighlightStyle {
-                color: Some(look.secondary_text),
-                ..HighlightStyle::default()
-            };
-            let styled = StyledText::new(whole).with_highlights([(0..lead.len(), muted)]);
-            div().child(styled)
+        TipLine::Led { lead, text } => led_element(lead, text, look),
+        TipLine::Said { lead, digest, text } => {
+            let first = led_element(lead, digest, look);
+            let mut shown = div().flex().flex_col().child(first);
+            if let Some(text) = text {
+                let below = div().text_color(look.secondary_text).child(text.clone());
+                shown = shown.child(below);
+            }
+            shown
         }
     }
+}
+
+fn led_element(lead: &str, text: &str, look: &Look) -> Div {
+    let whole = format!("{lead}{text}");
+    let muted = HighlightStyle {
+        color: Some(look.secondary_text),
+        ..HighlightStyle::default()
+    };
+    let styled = StyledText::new(whole).with_highlights([(0..lead.len(), muted)]);
+    div().child(styled)
 }
 
 fn led(lead: &str, text: &str) -> TipLine {
     TipLine::Led {
         lead: lead.to_string(),
         text: cut(text, TIP_CHARACTERS),
+    }
+}
+
+fn said(lead: &str, message: &MapMessage) -> TipLine {
+    let digest = digest_of(message);
+    let words: Vec<&str> = message.text.split_whitespace().collect();
+    let collapsed = words.join(" ");
+    let mut text = None;
+    if digest != collapsed {
+        text = Some(cut(&message.text, MESSAGE_TEXT_CHARACTERS));
+    }
+    TipLine::Said {
+        lead: lead.to_string(),
+        digest: cut(&digest, TIP_CHARACTERS),
+        text,
     }
 }
 

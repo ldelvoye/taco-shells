@@ -1,11 +1,22 @@
 use std::collections::{BTreeMap, HashMap};
 
-use taco_protocol::{AgentMap, MapAgent, MapPeer, MapSubagent, MapTalk, RowState, TerminalId};
+use taco_protocol::{
+    AgentMap, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TerminalId,
+};
 
 use super::layout::{Layout, Spring, Wanted};
 
-pub(crate) const BOX_MAX_WIDTH: f32 = 168.0;
+pub(crate) const BOX_MIN_WIDTH: f32 = 72.0;
+pub(crate) const BOX_MAX_WIDTH: f32 = 320.0;
 pub(crate) const BOX_HEIGHT: f32 = 30.0;
+// A box's state mark and the padding around its name.
+const BOX_FRAME_WIDTH: f32 = 36.0;
+// A rough advance per glyph at the box's text size; a box's real width is its content's.
+const BOX_GLYPH_ADVANCE: f32 = 6.6;
+// Clearance added to half a box's width for its body in the layout.
+const BOX_ROOM_MARGIN: f32 = 12.0;
+// The half width of box the arcs were tuned for; a wider box pushes its arcs out by the excess.
+const ARC_BOX_HALF_WIDTH: f32 = 84.0;
 pub(crate) const DOT_SIZE: f32 = 20.0;
 const HUB_ROOM: f32 = 90.0;
 const HUB_CHARGE: f32 = -1500.0;
@@ -25,6 +36,8 @@ const MIN_ARC_RADIUS: f32 = 88.0;
 const MAX_ARC_STEP: f32 = 0.5;
 const ARC_GAP: f32 = 30.0;
 pub(crate) const UNNAMED_SUBAGENT: &str = "subagent";
+const DIGEST_WORDS: usize = 6;
+pub(crate) const CUT_MARK: &str = "…";
 
 type BatchId = (Option<String>, u32);
 type Point = (f32, f32);
@@ -64,6 +77,8 @@ pub(crate) struct SceneBox {
     pub(crate) y: f32,
     pub(crate) name: String,
     pub(crate) state: Option<RowState>,
+    /// The box's drawn width as estimated from its name.
+    pub(crate) width: f32,
 }
 
 /// A subagent, at its place on its batch's arc.
@@ -92,6 +107,8 @@ pub(crate) struct SceneBadge {
     pub(crate) x: f32,
     pub(crate) y: f32,
     pub(crate) count: usize,
+    /// What the talk's newest message is about, in a few words.
+    pub(crate) digest: String,
     /// The talk's index in the map.
     pub(crate) talk: usize,
 }
@@ -125,23 +142,43 @@ pub(crate) fn bodies_for(
     for one in boxes {
         wanted.push(Wanted {
             key: BodyKey::Agent(one.terminal.clone()),
-            radius: HUB_ROOM,
+            radius: box_room(&one.name, HUB_ROOM),
             charge: HUB_CHARGE,
             near: None,
         });
     }
     for agent in &map.agents {
-        if is_boxed(boxes, &agent.terminal) {
-            add_batches(agent, &mut wanted, &mut springs);
+        if let Some(reach) = extra_reach(boxes, &agent.terminal) {
+            add_batches(agent, reach, &mut wanted, &mut springs);
         }
     }
     add_talks(map, boxes, &mut wanted, &mut springs);
     (wanted, springs)
 }
 
+/// A box's drawn width, estimated from its name.
+pub(crate) fn box_width(name: &str) -> f32 {
+    let characters = name.chars().count() as f32;
+    let estimate = BOX_FRAME_WIDTH + BOX_GLYPH_ADVANCE * characters;
+    estimate.clamp(BOX_MIN_WIDTH, BOX_MAX_WIDTH)
+}
+
+/// A message in a few words: its summary, else its first words.
+pub(crate) fn digest_of(message: &MapMessage) -> String {
+    if let Some(summary) = &message.summary {
+        return summary.clone();
+    }
+    let words: Vec<&str> = message.text.split_whitespace().collect();
+    if words.len() <= DIGEST_WORDS {
+        return words.join(" ");
+    }
+    let opening = words[..DIGEST_WORDS].join(" ");
+    format!("{opening}{CUT_MARK}")
+}
+
 /// The scene the layout's positions give the map.
 pub(crate) fn scene_of(map: &AgentMap, boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Scene {
-    let dots = dots_in(map, layout);
+    let dots = dots_in(map, boxes, layout);
     let mut lines = solid_lines(map, &dots, layout);
     let (talk_lines, badges) = talk_links(map, layout);
     lines.extend(talk_lines);
@@ -167,6 +204,19 @@ fn is_boxed(boxes: &[AgentBox], terminal: &TerminalId) -> bool {
     boxes.iter().any(|one| one.terminal == *terminal)
 }
 
+fn box_room(name: &str, least: f32) -> f32 {
+    let half = box_width(name) / 2.0;
+    let room = half + BOX_ROOM_MARGIN;
+    room.max(least)
+}
+
+fn extra_reach(boxes: &[AgentBox], terminal: &TerminalId) -> Option<f32> {
+    let one = boxes.iter().find(|one| one.terminal == *terminal)?;
+    let half = box_width(&one.name) / 2.0;
+    let beyond = half - ARC_BOX_HALF_WIDTH;
+    Some(beyond.max(0.0))
+}
+
 fn batches_of(agent: &MapAgent) -> BTreeMap<BatchId, Vec<&MapSubagent>> {
     let mut batches: BTreeMap<BatchId, Vec<&MapSubagent>> = BTreeMap::new();
     for subagent in &agent.subagents {
@@ -186,6 +236,7 @@ fn batch_key(terminal: &TerminalId, id: &BatchId) -> BodyKey {
 
 fn add_batches(
     agent: &MapAgent,
+    reach: f32,
     wanted: &mut Vec<Wanted<BodyKey>>,
     springs: &mut Vec<Spring<BodyKey>>,
 ) {
@@ -200,7 +251,7 @@ fn add_batches(
             near: Some(hub.clone()),
         });
 
-        let mut length = BATCH_SPRING_BASE + BATCH_SPRING_PER_SUBAGENT * count;
+        let mut length = BATCH_SPRING_BASE + BATCH_SPRING_PER_SUBAGENT * count + reach;
         if id.0.is_some() {
             length += NESTED_EXTRA;
         }
@@ -231,12 +282,12 @@ fn add_talks(
             continue;
         }
         let peer = BodyKey::from(peer_box);
-        if let BodyKey::Outside(_) = &peer
+        if let BodyKey::Outside(label) = &peer
             && !wanted.iter().any(|one| one.key == peer)
         {
             wanted.push(Wanted {
                 key: peer.clone(),
-                radius: OUTSIDE_ROOM,
+                radius: box_room(label, OUTSIDE_ROOM),
                 charge: OUTSIDE_CHARGE,
                 near: Some(hub.clone()),
             });
@@ -264,6 +315,7 @@ fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
                     y: body.y,
                     name: one.name.clone(),
                     state: Some(one.state),
+                    width: box_width(&one.name),
                 });
             }
             BodyKey::Outside(label) => found.push(SceneBox {
@@ -272,6 +324,7 @@ fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
                 y: body.y,
                 name: label.clone(),
                 state: None,
+                width: box_width(label),
             }),
             BodyKey::Batch { .. } => {}
         }
@@ -279,17 +332,21 @@ fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
     found
 }
 
-fn dots_in(map: &AgentMap, layout: &Layout<BodyKey>) -> Vec<SceneDot> {
+fn dots_in(map: &AgentMap, boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneDot> {
     let mut dots = Vec::new();
     for agent in &map.agents {
         let Some(hub) = layout.position(&BodyKey::Agent(agent.terminal.clone())) else {
             continue;
         };
+        let Some(extra) = extra_reach(boxes, &agent.terminal) else {
+            continue;
+        };
+        let least = MIN_ARC_RADIUS + extra;
         for (id, members) in batches_of(agent) {
             let Some(anchor) = layout.position(&batch_key(&agent.terminal, &id)) else {
                 continue;
             };
-            dots.extend(arc_dots(&agent.terminal, &members, hub, anchor));
+            dots.extend(arc_dots(&agent.terminal, &members, hub, anchor, least));
         }
     }
     dots
@@ -300,9 +357,10 @@ fn arc_dots(
     members: &[&MapSubagent],
     hub: Point,
     anchor: Point,
+    least: f32,
 ) -> Vec<SceneDot> {
     let reach = (anchor.0 - hub.0).hypot(anchor.1 - hub.1);
-    let radius = reach.max(MIN_ARC_RADIUS);
+    let radius = reach.max(least);
     let mid = (anchor.1 - hub.1).atan2(anchor.0 - hub.0);
     let step = MAX_ARC_STEP.min(ARC_GAP / radius);
     let middle = (members.len() as f32 - 1.0) / 2.0;
@@ -376,10 +434,16 @@ fn talk_links(map: &AgentMap, layout: &Layout<BodyKey>) -> (Vec<SceneLine>, Vec<
             to,
             dashed: true,
         });
+        let newest = talk.messages.last();
+        let mut digest = String::new();
+        if let Some(message) = newest {
+            digest = digest_of(message);
+        }
         badges.push(SceneBadge {
             x: (from.0 + to.0) / 2.0,
             y: (from.1 + to.1) / 2.0,
             count: talk.messages.len(),
+            digest,
             talk: index,
         });
     }
@@ -425,6 +489,7 @@ mod tests {
             at_ms: 0,
             from_terminal: true,
             text: "hi".to_string(),
+            summary: None,
         };
         MapTalk {
             terminal: terminal(from),
@@ -547,6 +612,22 @@ mod tests {
             .count();
         assert_eq!(talk_springs, 2);
 
+        let long_name = "claude: rework the billing platform lock and its retries";
+        let named = [
+            AgentBox {
+                name: long_name.to_string(),
+                ..agent_box("t1")
+            },
+            agent_box("t2"),
+        ];
+        let (sized, _) = bodies_for(&map, &named);
+        let radius_of = |id: &str| {
+            let key = BodyKey::Agent(terminal(id));
+            let body = sized.iter().find(|one| one.key == key).unwrap();
+            body.radius
+        };
+        assert!(radius_of("t1") > radius_of("t2"));
+
         let scene = settled(&map, &boxes);
         assert_eq!(scene.boxes.len(), 3);
         let dashed = scene.lines.iter().filter(|line| line.dashed).count();
@@ -573,8 +654,14 @@ mod tests {
         let member = sub("s1", None, 0);
         let members = [&member];
         let hub = (0.0, 0.0);
-        let left = arc_dots(&terminal("t1"), &members, hub, (-100.0, 0.0));
-        let right = arc_dots(&terminal("t1"), &members, hub, (100.0, 0.0));
+        let left = arc_dots(
+            &terminal("t1"),
+            &members,
+            hub,
+            (-100.0, 0.0),
+            MIN_ARC_RADIUS,
+        );
+        let right = arc_dots(&terminal("t1"), &members, hub, (100.0, 0.0), MIN_ARC_RADIUS);
         assert!(left[0].label_on_left);
         assert!(!right[0].label_on_left);
 
@@ -595,5 +682,38 @@ mod tests {
             nested_reach > top_reach,
             "nested at {nested_reach}, top-level at {top_reach}"
         );
+    }
+
+    #[test]
+    fn a_talks_digest_is_its_newest_summary_or_its_opening_words() {
+        let message = |text: &str, summary: Option<&str>| MapMessage {
+            at_ms: 0,
+            from_terminal: true,
+            text: text.to_string(),
+            summary: summary.map(str::to_string),
+        };
+        let summed_up = message(
+            "Can you check the retry change before I push it?",
+            Some("Ask review-pr to check the retry change"),
+        );
+        assert_eq!(
+            digest_of(&summed_up),
+            "Ask review-pr to check the retry change"
+        );
+        let long = message("The flaky retry test is quarantined on CI now", None);
+        assert_eq!(digest_of(&long), "The flaky retry test is quarantined…");
+        let short = message("Rebased onto main, thanks", None);
+        assert_eq!(digest_of(&short), "Rebased onto main, thanks");
+
+        let map = AgentMap {
+            agents: Vec::new(),
+            talks: vec![MapTalk {
+                terminal: terminal("t1"),
+                peer: MapPeer::Terminal(terminal("t2")),
+                messages: vec![summed_up, short],
+            }],
+        };
+        let scene = settled(&map, &[agent_box("t1"), agent_box("t2")]);
+        assert_eq!(scene.badges[0].digest, "Rebased onto main, thanks");
     }
 }

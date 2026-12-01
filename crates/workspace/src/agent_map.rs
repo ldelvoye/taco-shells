@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde_json::Value;
 use taco_agents::{EntryRead, StepContext};
-use taco_protocol::{AgentMap, MapAgent, MapSubagent, RECENT_STEPS, Step, TerminalId};
+use taco_protocol::{AgentMap, MapAgent, MapSubagent, Peer, RECENT_STEPS, Step, TerminalId};
 
 use self::talks::Talks;
 
@@ -17,6 +17,8 @@ const KEPT_SUBAGENTS: usize = 200;
 const MAP_VERSION: u32 = 1;
 // The kind a call that names none stands for.
 const DEFAULT_KIND: &str = "general-purpose";
+// What a subagent calls its own agent when it sends it a message.
+const MAIN_AGENT_NAME: &str = "main";
 
 /// What a read did to the map, least first, so the greater of two changes is the one to act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -400,14 +402,30 @@ impl AgentMaps {
     /// Folds one read of a hook's payload from a terminal into the map.
     pub(crate) fn read(&mut self, terminal: &TerminalId, read: &EntryRead, now_ms: u64) -> Change {
         match read {
-            EntryRead::MessageIn { from, text, .. } => {
-                self.talks.message_in(terminal, from, text, now_ms)
-            }
-            EntryRead::MessageOut { to, text, .. } => {
-                self.talks.message_out(terminal, to, text, now_ms)
+            EntryRead::MessageIn {
+                from, pid, text, ..
+            } => self.talks.message_in(terminal, from, *pid, text, now_ms),
+            EntryRead::MessageOut {
+                to,
+                pid,
+                text,
+                summary,
+                context,
+            } => {
+                if self.is_within_one_agent(terminal, to, context) {
+                    return Change::None;
+                }
+                let summary = summary.as_deref();
+                self.talks
+                    .message_out(terminal, to, *pid, text, summary, now_ms)
             }
             _ => self.read_subagents(terminal, read, now_ms),
         }
+    }
+
+    /// Notes the process ids a terminal's hook carried; shaped when that placed a message between two terminals.
+    pub(crate) fn seen(&mut self, terminal: &TerminalId, pids: &[u32], now_ms: u64) -> Change {
+        self.talks.seen(terminal, pids, now_ms)
     }
 
     /// Stops every subagent a terminal still has running.
@@ -466,6 +484,21 @@ impl AgentMaps {
         serde_json::to_string(&stored).ok()
     }
 
+    fn is_within_one_agent(&self, terminal: &TerminalId, to: &Peer, context: &StepContext) -> bool {
+        let agents = self.terminals.get(terminal);
+        let from_a_subagent = context.agent.is_some();
+        let labels = [to.name.as_deref(), to.address.as_deref()];
+        let given: Vec<&str> = labels.into_iter().flatten().collect();
+        for label in given {
+            let to_main = from_a_subagent && label == MAIN_AGENT_NAME;
+            let to_own_subagent = agents.is_some_and(|agents| agents.index_of(label).is_some());
+            if to_main || to_own_subagent {
+                return true;
+            }
+        }
+        false
+    }
+
     fn read_subagents(&mut self, terminal: &TerminalId, read: &EntryRead, now_ms: u64) -> Change {
         let agents = self.terminals.entry(terminal.clone()).or_default();
         match read {
@@ -522,6 +555,8 @@ impl AgentMaps {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use taco_agents::{CUT_MARK, EntryRead, StepContext};
     use taco_protocol::{
         AgentMap, MapMessage, MapPeer, MapSubagent, MapTalk, Peer, Step, TerminalId,
@@ -529,7 +564,7 @@ mod tests {
 
     use super::{AgentMaps, Change};
 
-    const STORED_MAP: &str = r#"{"version":1,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello"}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping"}]}]}}"#;
+    const STORED_MAP: &str = r#"{"version":1,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b"}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null}]}]}}"#;
 
     fn terminal(name: &str) -> TerminalId {
         TerminalId(name.to_string())
@@ -611,21 +646,61 @@ mod tests {
         EntryRead::Step { step, context }
     }
 
-    fn sent(to: Peer, text: &str) -> EntryRead {
-        let context = StepContext::default();
+    fn address(pid: u32) -> String {
+        format!("uds:/tmp/cc-socks/{pid}.sock")
+    }
+
+    fn sent_by(agent: Option<&str>, to: Peer, text: &str) -> EntryRead {
+        let context = StepContext {
+            turn: None,
+            agent: agent.map(str::to_string),
+        };
         EntryRead::MessageOut {
             to,
+            pid: None,
             text: text.to_string(),
+            summary: None,
             context,
+        }
+    }
+
+    fn sent(to: Peer, text: &str) -> EntryRead {
+        sent_by(None, to, text)
+    }
+
+    fn sent_to(pid: u32, text: &str, summary: Option<&str>) -> EntryRead {
+        let to_address = address(pid);
+        EntryRead::MessageOut {
+            to: peer(None, Some(&to_address)),
+            pid: Some(pid),
+            text: text.to_string(),
+            summary: summary.map(str::to_string),
+            context: StepContext::default(),
         }
     }
 
     fn received(from: Peer, text: &str) -> EntryRead {
         EntryRead::MessageIn {
             from,
+            pid: None,
             text: text.to_string(),
             turn: None,
         }
+    }
+
+    fn received_from(name: &str, pid: u32, text: &str) -> EntryRead {
+        let from_address = address(pid);
+        EntryRead::MessageIn {
+            from: peer(Some(name), Some(&from_address)),
+            pid: Some(pid),
+            text: text.to_string(),
+            turn: None,
+        }
+    }
+
+    fn texts(talk: &MapTalk) -> Vec<&str> {
+        let messages = talk.messages.iter();
+        messages.map(|message| message.text.as_str()).collect()
     }
 
     fn subagent(maps: &AgentMaps, terminal_name: &str, id: &str) -> MapSubagent {
@@ -824,13 +899,21 @@ mod tests {
         let mut maps = AgentMaps::default();
         let t1 = terminal("t1");
         let t2 = terminal("t2");
+        maps.seen(&t1, &[11], 0);
+        maps.seen(&t2, &[22], 0);
         maps.read(&t1, &named("s1", None, Some("one"), false), 100);
         maps.read(&t2, &named("s2", None, Some("two"), false), 100);
-        let to_b = sent(peer(Some("code-b"), None), "hello there");
-        maps.read(&t1, &to_b, 200);
-        let from_a = peer(Some("code-a"), Some("uds:/x.sock"));
-        maps.read(&t2, &received(from_a, "hello there"), 300);
+        maps.read(&t1, &sent_to(22, "hello there", None), 200);
+        maps.read(&t2, &received_from("code-a", 11, "hello there"), 300);
+        let to_own_subagent = sent(peer(Some("s1"), None), "carry on");
+        assert_eq!(maps.read(&t1, &to_own_subagent, 310), Change::None);
+        let to_own_agent = sent_by(Some("s2"), peer(Some("main"), None), "done here");
+        assert_eq!(maps.read(&t2, &to_own_agent, 320), Change::None);
         assert_eq!(maps.shown().talks.len(), 1);
+        let to_a_peer_named_main = sent(peer(Some("main"), None), "over to you");
+        assert_eq!(maps.read(&t2, &to_a_peer_named_main, 330), Change::Shaped);
+        let main_peer = talk_of(&maps, "t2", MapPeer::Outside("main".to_string()));
+        assert_eq!(main_peer.messages.len(), 1);
         maps.read(&t1, &called("c9", None, None, "stale call"), 4_000);
 
         assert_eq!(maps.session_ended(&t1, 5_000), Change::Shaped);
@@ -843,7 +926,8 @@ mod tests {
         let shown = maps.shown();
         assert_eq!(shown.agents.len(), 1);
         assert_eq!(shown.agents[0].terminal, t2);
-        assert!(shown.talks.is_empty());
+        let left: Vec<&MapPeer> = shown.talks.iter().map(|talk| &talk.peer).collect();
+        assert_eq!(left, [&MapPeer::Outside("main".to_string())]);
 
         let to_old_label = sent(peer(Some("code-a"), None), "anyone there");
         maps.read(&t2, &to_old_label, 6_000);
@@ -851,10 +935,9 @@ mod tests {
         assert_eq!(outside.messages.len(), 1);
 
         let t3 = terminal("t3");
-        let to_itself = peer(Some("code-c"), None);
-        maps.read(&t3, &sent(to_itself, "echo"), 7_000);
-        let from_itself = peer(Some("code-c"), Some("uds:/c.sock"));
-        maps.read(&t3, &received(from_itself, "echo"), 7_100);
+        maps.seen(&t3, &[33], 7_000);
+        maps.read(&t3, &sent_to(33, "echo", None), 7_000);
+        maps.read(&t3, &received_from("code-c", 33, "echo"), 7_100);
         let shown = maps.shown();
         let with_itself = MapPeer::Terminal(t3.clone());
         assert!(shown.talks.iter().all(|talk| talk.peer != with_itself));
@@ -862,9 +945,97 @@ mod tests {
 
     #[test]
     fn a_message_joins_the_two_terminals_it_passed_between() {
-        let mut maps = AgentMaps::default();
-        let sender = terminal("t2");
-        let receiver = terminal("t1");
+        let a = terminal("t1");
+        let b = terminal("t2");
+        let e = terminal("t3");
+        let with_b = MapPeer::Terminal(b.clone());
+        let with_e = MapPeer::Terminal(e.clone());
+        let outside_of = |label: &str| MapPeer::Outside(label.to_string());
+        let known = || {
+            let mut maps = AgentMaps::default();
+            maps.seen(&a, &[11], 0);
+            maps.seen(&b, &[22], 0);
+            maps.seen(&e, &[33], 0);
+            maps
+        };
+
+        let send = (a.clone(), sent_to(22, "hello", Some("Greet b")));
+        let receipt = (b.clone(), received_from("code-a", 11, "hello"));
+        for halves in [[send.clone(), receipt.clone()], [receipt, send]] {
+            let mut maps = known();
+            maps.read(&halves[0].0, &halves[0].1, 100);
+            maps.read(&halves[1].0, &halves[1].1, 110);
+            let shown = maps.shown();
+            assert_eq!(shown.talks.len(), 1, "1: known terminals, either order");
+            let talk = talk_of(&maps, "t1", with_b.clone());
+            assert_eq!(talk.messages.len(), 1, "1: one entry for two halves");
+            assert!(talk.messages[0].from_terminal);
+            assert_eq!(talk.messages[0].summary, some("Greet b"));
+        }
+
+        let mut maps = known();
+        maps.read(&b, &received_from("code-a", 11, "status please"), 100);
+        maps.read(&a, &sent(peer(Some("code-1"), None), "status please"), 110);
+        assert_eq!(maps.shown().talks.len(), 1, "2: no outside talk");
+        let placed = talk_of(&maps, "t1", with_b.clone());
+        assert_eq!(
+            texts(&placed),
+            ["status please"],
+            "2: receipt, then by name"
+        );
+
+        let mut maps = known();
+        maps.read(&a, &sent(peer(Some("code-b"), None), "ready?"), 100);
+        let unplaced = talk_of(&maps, "t1", outside_of("code-b"));
+        assert_eq!(texts(&unplaced), ["ready?"], "3: by name, waiting outside");
+        maps.read(&b, &received_from("code-a", 11, "ready?"), 150);
+        assert_eq!(maps.shown().talks.len(), 1, "3: the outside talk is gone");
+        assert_eq!(texts(&talk_of(&maps, "t1", with_b.clone())), ["ready?"]);
+
+        let mut maps = known();
+        maps.read(&b, &received_from("code-a", 11, "same"), 100);
+        maps.read(&e, &received_from("code-a", 11, "same"), 110);
+        maps.read(&a, &sent_to(22, "same", None), 120);
+        maps.read(&a, &sent_to(33, "same", None), 130);
+        assert_eq!(maps.shown().talks.len(), 2, "4: one text to two terminals");
+        assert_eq!(talk_of(&maps, "t1", with_b.clone()).messages.len(), 1);
+        assert_eq!(talk_of(&maps, "t1", with_e.clone()).messages.len(), 1);
+
+        let mut maps = known();
+        maps.read(&b, &received_from("code-x", 99, "status?"), 100);
+        maps.read(&e, &sent(peer(Some("code-y"), None), "status?"), 110);
+        let outside_x = talk_of(&maps, "t2", outside_of("code-x"));
+        assert_eq!(texts(&outside_x), ["status?"], "5: the receipt stays");
+        let outside_y = talk_of(&maps, "t3", outside_of("code-y"));
+        assert_eq!(texts(&outside_y), ["status?"], "5: the send is its own");
+
+        let mut maps = known();
+        maps.read(&a, &sent_to(900, "done", None), 100);
+        maps.read(&b, &received_from("code-a", 11, "done"), 110);
+        maps.read(&a, &sent_to(22, "done", None), 120);
+        let with_outsider = talk_of(&maps, "t1", outside_of(&address(900)));
+        assert_eq!(
+            texts(&with_outsider),
+            ["done"],
+            "6: the outsider keeps its own"
+        );
+        assert_eq!(texts(&talk_of(&maps, "t1", with_b.clone())), ["done"]);
+
+        let mut maps = known();
+        maps.read(&a, &sent(peer(Some("code-b"), None), "hi"), 100);
+        maps.read(&b, &sent_to(33, "yo", None), 110);
+        maps.read(&e, &received_from("code-b", 22, "yo"), 120);
+        assert_eq!(maps.shown().talks.len(), 2, "7: the name learned elsewhere");
+        assert_eq!(texts(&talk_of(&maps, "t1", with_b.clone())), ["hi"]);
+
+        let mut maps = known();
+        maps.read(&a, &sent_to(900, "a", None), 100);
+        maps.read(&a, &received_from("out-0", 900, "b"), 110);
+        assert_eq!(maps.shown().talks.len(), 1, "8: one talk per outside agent");
+        assert_eq!(
+            texts(&talk_of(&maps, "t1", outside_of("out-0"))),
+            ["a", "b"]
+        );
 
         let words: Vec<String> = (0..100).map(|number| format!("w{number:02}")).collect();
         let plain = words.join(" ");
@@ -873,82 +1044,194 @@ mod tests {
             .replacen("w02 w03", "w02  w03", 1);
         assert_eq!(long.chars().count(), 400);
         let received_text: String = plain.chars().take(250).collect();
-        let to_b = peer(Some("code-b"), None);
-        maps.read(&sender, &sent(to_b.clone(), &long), 100);
-        let outside_before = talk_of(&maps, "t2", MapPeer::Outside("code-b".to_string()));
-        assert_eq!(outside_before.messages.len(), 1);
-
-        let from_a = peer(Some("code-a"), Some("uds:/x.sock"));
-        maps.read(&receiver, &received(from_a, &received_text), 150);
-        let shown = maps.shown();
-        assert_eq!(shown.talks.len(), 1, "the outside talk merged away");
         let cut: String = long.chars().take(300).collect();
         let expected = MapMessage {
             at_ms: 100,
-            from_terminal: false,
+            from_terminal: true,
             text: format!("{cut}{CUT_MARK}"),
+            summary: some("Long"),
         };
-        let joined = talk_of(&maps, "t1", MapPeer::Terminal(sender.clone()));
-        assert_eq!(joined.messages, vec![expected]);
-
-        let later_from_a = peer(None, Some("uds:/x.sock"));
-        maps.read(&receiver, &received(later_from_a.clone(), "second"), 200);
-        let joined = talk_of(&maps, "t1", MapPeer::Terminal(sender.clone()));
-        assert_eq!(joined.messages.len(), 2);
-        assert!(!joined.messages[1].from_terminal);
-
-        maps.read(&sender, &sent(to_b.clone(), "third"), 300);
-        let placed = talk_of(&maps, "t1", MapPeer::Terminal(sender.clone()));
-        assert_eq!(placed.messages.len(), 3, "placed at once");
-        maps.read(&receiver, &received(later_from_a, "third"), 310);
-        let once = talk_of(&maps, "t1", MapPeer::Terminal(sender.clone()));
-        assert_eq!(once.messages.len(), 3, "its receipt adds no second copy");
-
-        let stranger = peer(Some("stranger"), Some("uds:/y.sock"));
-        maps.read(&receiver, &received(stranger, "who is this"), 400);
-        let by_name = talk_of(&maps, "t1", MapPeer::Outside("stranger".to_string()));
-        assert_eq!(by_name.messages.len(), 1);
-        let unnamed = peer(None, Some("uds:/z.sock"));
-        maps.read(&receiver, &received(unnamed, "psst"), 410);
-        let by_address = talk_of(&maps, "t1", MapPeer::Outside("uds:/z.sock".to_string()));
-        assert_eq!(by_address.messages.len(), 1);
-
-        for number in 0..51 {
-            let note = sent(to_b.clone(), &format!("note {number}"));
-            maps.read(&sender, &note, 1_000 + number);
+        let send = (a.clone(), sent_to(22, &long, Some("Long")));
+        let receipt = (b.clone(), received_from("code-a", 11, &received_text));
+        for halves in [[send.clone(), receipt.clone()], [receipt, send]] {
+            let mut maps = known();
+            maps.read(&halves[0].0, &halves[0].1, 100);
+            maps.read(&halves[1].0, &halves[1].1, 150);
+            let paired = talk_of(&maps, "t1", with_b.clone()).messages;
+            assert_eq!(
+                paired,
+                std::slice::from_ref(&expected),
+                "9: the send's text, the first time"
+            );
         }
-        let capped = talk_of(&maps, "t1", MapPeer::Terminal(sender));
-        assert_eq!(capped.messages.len(), 50);
+
+        let mut maps = AgentMaps::default();
+        maps.seen(&b, &[22], 0);
+        maps.read(&b, &received_from("code-a", 11, "early"), 100);
+        let filed = talk_of(&maps, "t2", outside_of("code-a"));
+        assert_eq!(texts(&filed), ["early"], "10: from a process not seen yet");
+        assert_eq!(maps.seen(&a, &[11, 1], 105), Change::Shaped);
+        maps.read(&a, &sent_to(22, "early", Some("Say early")), 110);
+        assert_eq!(maps.shown().talks.len(), 1, "10: joined once seen");
+        let joined = talk_of(&maps, "t1", with_b.clone());
+        assert_eq!(joined.messages.len(), 1);
+        assert_eq!(joined.messages[0].summary, some("Say early"));
+
+        let mut maps = known();
+        for at_ms in [100, 200] {
+            maps.read(&a, &sent_to(22, "again", None), at_ms);
+            maps.read(&b, &received_from("code-a", 11, "again"), at_ms + 10);
+        }
+        let twice = talk_of(&maps, "t1", with_b.clone());
+        assert_eq!(texts(&twice), ["again", "again"], "11: the same text twice");
+
+        let mut maps = known();
+        for number in 0..51 {
+            let note = sent_to(22, &format!("note {number}"), None);
+            maps.read(&a, &note, 1_000 + number);
+        }
+        let capped = talk_of(&maps, "t1", with_b);
+        assert_eq!(capped.messages.len(), 50, "12: the newest 50 are kept");
         assert_eq!(capped.messages[0].text, "note 1");
         assert_eq!(capped.messages[49].text, "note 50");
 
-        let mut ordering = AgentMaps::default();
-        let early_sender = terminal("t5");
-        let early_receiver = terminal("t6");
-        let to_q = peer(Some("code-q"), None);
-        ordering.read(&early_sender, &sent(to_q.clone(), "hello"), 100);
-        let from_p = peer(Some("code-p"), Some("uds:/p.sock"));
-        ordering.read(&early_receiver, &received(from_p, "hello"), 150);
-        let to_r = peer(Some("code-r"), None);
-        ordering.read(&early_sender, &sent(to_r, "early"), 200);
-        ordering.read(&early_sender, &sent(to_q, "later"), 300);
-        let from_s = peer(Some("code-s"), Some("uds:/s.sock"));
-        ordering.read(&early_receiver, &received(from_s, "early"), 400);
-        let merged = talk_of(&ordering, "t5", MapPeer::Terminal(early_receiver));
-        let texts: Vec<&str> = merged.messages.iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(texts, ["hello", "early", "later"]);
+        let mut maps = known();
+        maps.seen(&a, &[12], 10);
+        maps.read(&b, &received_from("code-a", 11, "who?"), 20);
+        let dropped = talk_of(&maps, "t2", outside_of("code-a"));
+        assert_eq!(
+            texts(&dropped),
+            ["who?"],
+            "13: a pid the latest post left out"
+        );
+        maps.read(&b, &received_from("code-z", 77, "late"), 30);
+        assert_eq!(
+            maps.seen(&e, &[77], 600_031),
+            Change::None,
+            "13: seen too late"
+        );
+        assert_eq!(texts(&talk_of(&maps, "t2", outside_of("code-z"))), ["late"]);
+    }
 
-        let mut outside = AgentMaps::default();
-        let watcher = terminal("t1");
-        let known_as = peer(Some("code-x"), Some("uds:/o.sock"));
-        outside.read(&watcher, &received(known_as, "hi"), 100);
-        let by_address = peer(None, Some("uds:/o.sock"));
-        outside.read(&watcher, &sent(by_address, "to the address"), 200);
-        let by_name = peer(Some("code-x"), None);
-        outside.read(&watcher, &sent(by_name, "to the name"), 300);
-        assert_eq!(outside.shown().talks.len(), 1);
-        let one_peer = talk_of(&outside, "t1", MapPeer::Outside("code-x".to_string()));
-        assert_eq!(one_peer.messages.len(), 3);
+    fn key_of(text: &str) -> String {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let collapsed = words.join(" ");
+        collapsed.chars().take(200).collect()
+    }
+
+    fn index_of(terminal: &TerminalId) -> usize {
+        let digits = &terminal.0[1..];
+        digits.parse().expect("a terminal is t<n>")
+    }
+
+    #[test]
+    fn shuffled_halves_always_give_one_entry_per_message() {
+        const OUTSIDER: usize = 3;
+        let pids = [100, 101, 102, 900];
+        let names = ["code-0", "code-1", "code-2", "out-0"];
+        let long = "word ".repeat(70);
+        let pool = [
+            "ok",
+            "thanks",
+            "see the diff",
+            "see  the\ndiff",
+            "done",
+            &long,
+        ];
+        for seed in 0..300u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut roll = |bound: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % bound
+            };
+            let mut deliveries: Vec<(u64, usize, EntryRead)> = Vec::new();
+            let mut truth = Vec::new();
+            let mut sent_with_key: BTreeMap<(usize, String), (BTreeSet<usize>, bool)> =
+                BTreeMap::new();
+            let mut at_ms = 0;
+            while truth.len() < 40 {
+                let sender = roll(4) as usize;
+                let receiver = roll(4) as usize;
+                let text = pool[roll(6) as usize];
+                let key = key_of(text);
+                let to_name = roll(2) == 0 && sender != OUTSIDER;
+                if sender == receiver {
+                    continue;
+                }
+                let sent_before = sent_with_key.entry((sender, key.clone())).or_default();
+                let named = to_name || sent_before.1;
+                let elsewhere = sent_before.0.iter().any(|before| *before != receiver);
+                if named && elsewhere {
+                    continue;
+                }
+                sent_before.0.insert(receiver);
+                if to_name {
+                    sent_before.1 = true;
+                }
+                at_ms += roll(400);
+                let gap = 1 + roll(3_000);
+                let mut times = [at_ms, at_ms + gap];
+                if roll(2) == 0 {
+                    times.reverse();
+                }
+                if sender != OUTSIDER {
+                    let mut to = peer(None, Some(&address(pids[receiver])));
+                    let mut receiver_pid = Some(pids[receiver]);
+                    if to_name {
+                        to = peer(Some(names[receiver]), None);
+                        receiver_pid = None;
+                    }
+                    let send = EntryRead::MessageOut {
+                        to,
+                        pid: receiver_pid,
+                        text: text.to_string(),
+                        summary: None,
+                        context: StepContext::default(),
+                    };
+                    deliveries.push((times[0], sender, send));
+                }
+                if receiver != OUTSIDER {
+                    let receipt = received_from(names[sender], pids[sender], text);
+                    deliveries.push((times[1], receiver, receipt));
+                }
+                let low = sender.min(receiver);
+                let high = sender.max(receiver);
+                truth.push((low, high, sender, key));
+            }
+            deliveries.sort_by_key(|(at, _, _)| *at);
+
+            let mut maps = AgentMaps::default();
+            for (at, index, read) in &deliveries {
+                let id = terminal(&format!("t{index}"));
+                maps.seen(&id, &[pids[*index]], *at);
+                maps.read(&id, read, *at);
+            }
+            let outsider_address = address(pids[OUTSIDER]);
+            let mut found = Vec::new();
+            for talk in maps.shown().talks {
+                let own = index_of(&talk.terminal);
+                let other = match &talk.peer {
+                    MapPeer::Terminal(peer) => index_of(peer),
+                    MapPeer::Outside(label) if label == names[OUTSIDER] => OUTSIDER,
+                    MapPeer::Outside(label) if *label == outsider_address => OUTSIDER,
+                    MapPeer::Outside(_) => usize::MAX,
+                };
+                for message in &talk.messages {
+                    let mut from = other;
+                    if message.from_terminal {
+                        from = own;
+                    }
+                    let low = own.min(other);
+                    let high = own.max(other);
+                    found.push((low, high, from, key_of(&message.text)));
+                }
+            }
+            truth.sort();
+            found.sort();
+            assert_eq!(found, truth, "seed {seed}");
+        }
     }
 
     #[test]
@@ -959,9 +1242,10 @@ mod tests {
         built.read(&t1, &named("s1", None, Some("running one"), false), 100);
         built.read(&t1, &named("s2", None, Some("stopped one"), true), 5_000);
         built.read(&t1, &stepped(Some("s2"), "ls"), 5_100);
-        built.read(&t1, &sent(peer(Some("code-b"), None), "hello"), 6_000);
-        let from_a = peer(Some("code-a"), Some("uds:/x.sock"));
-        built.read(&t2, &received(from_a, "hello"), 6_100);
+        built.seen(&t1, &[11], 6_000);
+        built.seen(&t2, &[22], 6_000);
+        built.read(&t1, &sent_to(22, "hello", Some("Greet code-b")), 6_000);
+        built.read(&t2, &received_from("code-a", 11, "hello"), 6_100);
         let stranger = peer(Some("stranger"), None);
         built.read(&t1, &received(stranger, "ping"), 6_200);
         assert_eq!(built.saved_text().as_deref(), Some(STORED_MAP));

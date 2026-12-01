@@ -469,6 +469,7 @@ mod tests {
         );
         host.hook(HookEvent {
             terminal: terminal.clone(),
+            pids: Vec::new(),
             call: HookCall::AgentHook {
                 harness: claude.clone(),
                 session_id: session.clone(),
@@ -505,6 +506,7 @@ mod tests {
         let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/work/logo.rs"}}"#;
         host.hook(HookEvent {
             terminal: terminal.clone(),
+            pids: Vec::new(),
             call: HookCall::AgentHook {
                 harness: claude.clone(),
                 session_id: session.clone(),

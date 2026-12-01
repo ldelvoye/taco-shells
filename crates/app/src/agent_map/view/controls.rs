@@ -24,7 +24,9 @@ const CONTROL_TEXT_SIZE: f32 = 11.5;
 const HINT_LEFT: f32 = 8.0;
 const HINT_BOTTOM: f32 = 5.0;
 const HINT_TEXT_SIZE: f32 = 10.5;
+const HINT_LINE_HEIGHT: f32 = 14.0;
 pub(super) const BUTTONS_BAND: f32 = CONTROL_INSET + CONTROL_SIZE;
+pub(super) const HINT_BAND: f32 = HINT_BOTTOM + HINT_LINE_HEIGHT;
 
 /// The map with its drag, wheel, pinch and hover handled.
 pub(super) fn with_gestures(

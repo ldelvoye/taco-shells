@@ -63,4 +63,6 @@ pub struct MapMessage {
     /// True when `terminal` sent it, false when the peer did.
     pub from_terminal: bool,
     pub text: String,
+    /// The sender's few words on what the message is about.
+    pub summary: Option<String>,
 }

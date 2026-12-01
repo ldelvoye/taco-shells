@@ -1,8 +1,8 @@
 use serde_json::{Map, Value, json};
 
 use super::entries::{
-    CHANGED_PATHS, MAX_FAILURE_CHARACTERS, MAX_NOW_CHARACTERS, MAX_WRITTEN_CHARACTERS,
-    SUBAGENT_TOOLS, SUMMARY_FIELDS, activity_tool_of,
+    CHANGED_PATHS, MAX_FAILURE_CHARACTERS, MAX_NOW_CHARACTERS, MAX_SUMMARY_CHARACTERS,
+    MAX_WRITTEN_CHARACTERS, SUBAGENT_TOOLS, SUMMARY_FIELDS, activity_tool_of,
 };
 use super::shared::{MAX_BODY_CHARACTERS, MAX_TARGET_CHARACTERS, MAX_TITLE_CHARACTERS};
 use super::text::MAX_ENTRY_CHARACTERS;
@@ -16,6 +16,7 @@ const LONGEST_READ: usize = largest(&[
     MAX_WRITTEN_CHARACTERS,
     MAX_NOW_CHARACTERS,
     MAX_FAILURE_CHARACTERS,
+    MAX_SUMMARY_CHARACTERS,
     MAX_QUESTION_CHARACTERS,
     MAX_NAME_CHARACTERS,
     MAX_ENTRY_CHARACTERS,
@@ -133,7 +134,7 @@ fn keep_post_tool(payload: &Value, kept: &mut Map<String, Value>) {
     if let Some(tool_name) = tool_name {
         match tool_name.as_str() {
             "SendMessage" => {
-                copy_keys(tool_input, &["to", "message"], &mut input);
+                copy_keys(tool_input, &["to", "summary", "message"], &mut input);
                 copy_keys(tool_response, &["success", "display"], &mut response);
             }
             "Bash" => copy_keys(tool_response, &["gitOperation"], &mut response),
@@ -340,6 +341,17 @@ mod tests {
             "last_assistant_message": "the report",
         });
         assert_eq!(stopped, expected_stop);
+
+        let message = reduced_payload(&json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "SendMessage",
+            "tool_input": {"to": "code-a5", "summary": "Ask about #23355", "message": "Needs changes?", "other": 1},
+            "tool_response": {"success": true, "routing": {}},
+        }));
+        assert_eq!(
+            message["tool_input"],
+            json!({"to": "code-a5", "summary": "Ask about #23355", "message": "Needs changes?"})
+        );
 
         let note = reduced_payload(&json!({
             "hook_event_name": "PostToolUse",
