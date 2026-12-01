@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::geometry::{
     Point, convex_hull, distance_between, is_inside, mean_of, nearest_on_outline,
-    nearest_on_segment,
 };
 
 // Tuned by eye against the approved mockup, which ran d3-force with these values.
@@ -15,9 +14,8 @@ const DRAG: f32 = 0.6;
 const CENTRE_PULL_X: f32 = 0.04;
 const CENTRE_PULL_Y: f32 = 0.07;
 const COLLISION_STRENGTH: f32 = 0.7;
-const CLUSTER_MARGIN: f32 = 30.0;
+const CLUSTER_MARGIN: f32 = 38.0;
 const CLUSTER_STRENGTH: f32 = 0.175;
-const BRIDGE_KEEP_OUT: f32 = 36.0;
 const NEW_BODY_DISTANCE: f32 = 60.0;
 const GOLDEN_ANGLE: f32 = 2.399_963;
 const SMALLEST_DISTANCE: f32 = 1e-3;
@@ -54,10 +52,10 @@ pub(crate) struct Spring<K> {
     pub(crate) strength: f32,
 }
 
-/// Bodies that belong together and keep the others out: one part per member, whose first key is the member's own body.
+/// Bodies that belong together and keep the others out.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Cluster<K> {
-    pub(crate) parts: Vec<Vec<K>>,
+    pub(crate) bodies: Vec<K>,
 }
 
 /// Bodies by key, the springs between them, and how much the layout still has to move.
@@ -216,42 +214,25 @@ impl<K: Ord + Clone> Layout<K> {
 
     fn keep_clusters_apart(&mut self) {
         for cluster in &self.clusters {
-            let mut shapes: Vec<(Vec<Point>, Point)> = Vec::new();
-            let mut hubs: Vec<Point> = Vec::new();
-            for part in &cluster.parts {
-                let mut places = Vec::new();
-                for key in part {
-                    if let Some(body) = self.bodies.get(key) {
-                        places.push((body.x, body.y));
-                    }
+            let mut places = Vec::new();
+            for key in &cluster.bodies {
+                if let Some(body) = self.bodies.get(key) {
+                    places.push((body.x, body.y));
                 }
-                if places.is_empty() {
-                    continue;
-                }
-                hubs.push(places[0]);
-                shapes.push((convex_hull(&places), mean_of(&places)));
             }
-            if shapes.is_empty() {
+            if places.is_empty() {
                 continue;
             }
-            let centre = mean_of(&hubs);
+            let hull = convex_hull(&places);
+            let centre = mean_of(&places);
 
             for (key, body) in self.bodies.iter_mut() {
-                let member = cluster.parts.iter().any(|part| part.contains(key));
-                if member {
+                if cluster.bodies.contains(key) {
                     continue;
                 }
                 let at = (body.x, body.y);
                 let clear = CLUSTER_MARGIN + body.radius;
-                let bridge_clear = BRIDGE_KEEP_OUT + body.radius;
-                let mut pushes = Vec::new();
-                for (hull, part_centre) in &shapes {
-                    pushes.push(push_out_of(hull, *part_centre, at, clear));
-                }
-                for hub in &hubs {
-                    pushes.push(push_off_bridge(*hub, centre, at, bridge_clear));
-                }
-                for (push_x, push_y) in pushes.into_iter().flatten() {
+                if let Some((push_x, push_y)) = push_out_of(&hull, centre, at, clear) {
                     body.velocity_x += push_x;
                     body.velocity_y += push_y;
                 }
@@ -265,7 +246,7 @@ fn push_out_of(hull: &[Point], centre: Point, at: Point, clear: f32) -> Option<P
     let to_edge = distance_between(nearest, at);
     let mut from = nearest;
     let mut size = clear - to_edge;
-    // From inside, the way out is away from the part's middle, and the push grows with the depth.
+    // From inside, the way out is away from the cluster's middle, and the push grows with the depth.
     if is_inside(hull, at) {
         from = centre;
         size = clear + to_edge;
@@ -273,21 +254,6 @@ fn push_out_of(hull: &[Point], centre: Point, at: Point, clear: f32) -> Option<P
         return None;
     }
     Some(push_from(from, at, size, (1.0, 0.0)))
-}
-
-fn push_off_bridge(start: Point, end: Point, at: Point, clear: f32) -> Option<Point> {
-    let nearest = nearest_on_segment(start, end, at);
-    let apart = distance_between(nearest, at);
-    if apart >= clear {
-        return None;
-    }
-    let along = (end.0 - start.0, end.1 - start.1);
-    let length = along.0.hypot(along.1);
-    let mut normal = (1.0, 0.0);
-    if length > 0.0 {
-        normal = (-along.1 / length, along.0 / length);
-    }
-    Some(push_from(nearest, at, clear - apart, normal))
 }
 
 fn push_from(from: Point, at: Point, size: f32, fallback: Point) -> Point {
@@ -430,7 +396,7 @@ mod tests {
         assert!(layout.at_rest());
 
         let clusters = vec![Cluster {
-            parts: vec![vec!["a"], vec!["b"]],
+            bodies: vec!["a", "b"],
         }];
         layout.sync(&two, springs.clone(), clusters.clone());
         assert!(!layout.at_rest());
@@ -523,10 +489,10 @@ mod tests {
             spring("a", "c", 160.0),
         ];
         let mut layout = Layout::new();
-        let one_part = Cluster {
-            parts: vec![members.to_vec()],
+        let cluster = Cluster {
+            bodies: members.to_vec(),
         };
-        layout.sync(&bodies, springs, vec![one_part]);
+        layout.sync(&bodies, springs, vec![cluster]);
         layout.settle(1000);
 
         let mut places = Vec::new();
@@ -550,37 +516,6 @@ mod tests {
         assert!(
             outsider_reach < farthest,
             "d is {outsider_reach} from the centre, the farthest member {farthest}"
-        );
-    }
-
-    #[test]
-    fn a_body_wanted_between_two_parts_ends_off_the_bridge_that_joins_them() {
-        let bodies = [
-            wanted("a", 20.0, -30.0, None),
-            wanted("b", 20.0, -30.0, None),
-            wanted("c", 20.0, -30.0, Some("a")),
-        ];
-        let springs = vec![
-            spring("a", "b", 200.0),
-            spring("c", "a", 100.0),
-            spring("c", "b", 100.0),
-        ];
-        let cluster = Cluster {
-            parts: vec![vec!["a"], vec!["b"]],
-        };
-        let mut layout = Layout::new();
-        layout.sync(&bodies, springs, vec![cluster]);
-        layout.settle(1000);
-
-        let a = layout.position(&"a").unwrap();
-        let b = layout.position(&"b").unwrap();
-        let c = layout.position(&"c").unwrap();
-        let nearest = nearest_on_segment(a, b, c);
-        let off_the_bridge = distance_between(nearest, c);
-        let wanted_off = BRIDGE_KEEP_OUT + 20.0;
-        assert!(
-            off_the_bridge > wanted_off - 1.0,
-            "c is {off_the_bridge} off the bridge, wanted more than {wanted_off}"
         );
     }
 }

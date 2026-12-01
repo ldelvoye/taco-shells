@@ -6,27 +6,19 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::{BUTTON_ZOOM_STEP, MapInput, SCROLL_ZOOM_STEP};
+use super::{MapInput, SCROLL_ZOOM_STEP};
 use crate::look::Look;
 use crate::window::{MapPlace, WindowView};
 
-const ZOOM_OUT: &str = "−";
-const ZOOM_IN: &str = "+";
 const ALL_AGENTS: &str = "All agents";
 const FULL_VIEW: &str = "Full view";
-const HINT: &str = "Drag to move · scroll to zoom";
 const CONTROL_SIZE: f32 = 22.0;
 const CONTROL_WIDE_PADDING: f32 = 7.0;
 const CONTROL_RADIUS: f32 = 6.0;
 const CONTROL_GAP: f32 = 3.0;
 const CONTROL_INSET: f32 = 6.0;
 const CONTROL_TEXT_SIZE: f32 = 11.5;
-const HINT_LEFT: f32 = 8.0;
-const HINT_BOTTOM: f32 = 5.0;
-const HINT_TEXT_SIZE: f32 = 10.5;
-const HINT_LINE_HEIGHT: f32 = 14.0;
 pub(super) const BUTTONS_BAND: f32 = CONTROL_INSET + CONTROL_SIZE;
-pub(super) const HINT_BAND: f32 = HINT_BOTTOM + HINT_LINE_HEIGHT;
 
 /// The map with its drag, wheel, pinch and hover handled.
 pub(super) fn with_gestures(
@@ -89,21 +81,11 @@ pub(super) fn with_gestures(
         .on_hover(hovered)
 }
 
-/// The zoom out, zoom in and "All agents" buttons in the map's top right corner, and "Full view" on the pinned map.
-pub(super) fn zoom_buttons(input: &MapInput, cx: &mut Context<WindowView>) -> Div {
+/// The "All agents" button in the map's top right corner, and "Full view" on the pinned map.
+pub(super) fn map_buttons(input: &MapInput, cx: &mut Context<WindowView>) -> Div {
     let place = input.place;
     let look = input.look;
     let base = place.element_id();
-    let out = control_button(format!("{base}-zoom-out"), ZOOM_OUT, look)
-        .w(px(CONTROL_SIZE))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            view.map_zoom(place, 1.0 / BUTTON_ZOOM_STEP, None, cx);
-        }));
-    let into = control_button(format!("{base}-zoom-in"), ZOOM_IN, look)
-        .w(px(CONTROL_SIZE))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            view.map_zoom(place, BUTTON_ZOOM_STEP, None, cx);
-        }));
     let all = control_button(format!("{base}-fit"), ALL_AGENTS, look)
         .px(px(CONTROL_WIDE_PADDING))
         .on_click(cx.listener(move |view, _, _, cx| view.map_fit(place, cx)));
@@ -113,8 +95,6 @@ pub(super) fn zoom_buttons(input: &MapInput, cx: &mut Context<WindowView>) -> Di
         .right(px(CONTROL_INSET))
         .flex()
         .gap(px(CONTROL_GAP))
-        .child(out)
-        .child(into)
         .child(all);
     if place == MapPlace::Pinned {
         let full = control_button(format!("{base}-full"), FULL_VIEW, look)
@@ -123,17 +103,6 @@ pub(super) fn zoom_buttons(input: &MapInput, cx: &mut Context<WindowView>) -> Di
         buttons = buttons.child(full);
     }
     buttons
-}
-
-pub(super) fn hint(look: &Look) -> Div {
-    div()
-        .absolute()
-        .left(px(HINT_LEFT))
-        .bottom(px(HINT_BOTTOM))
-        .whitespace_nowrap()
-        .text_size(px(HINT_TEXT_SIZE))
-        .text_color(look.secondary_text)
-        .child(HINT)
 }
 
 fn control_button(id: String, label: &str, look: &Look) -> Stateful<Div> {

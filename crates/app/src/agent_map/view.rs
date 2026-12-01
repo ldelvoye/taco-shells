@@ -26,7 +26,7 @@ mod full;
 mod regions;
 mod tooltips;
 
-use controls::{BUTTONS_BAND, HINT_BAND, hint, with_gestures, zoom_buttons};
+use controls::{BUTTONS_BAND, map_buttons, with_gestures};
 pub(crate) use full::full_view;
 use regions::{group_label, paint_regions};
 use tooltips::with_tip;
@@ -34,7 +34,6 @@ pub(crate) use tooltips::{badge_tip, box_tip, dot_tip};
 
 pub(crate) const PINNED_HEIGHT: f32 = 190.0;
 const SCROLL_ZOOM_STEP: f32 = 1.12;
-const BUTTON_ZOOM_STEP: f32 = 1.3;
 const MAP_RADIUS: f32 = 8.0;
 const SOLID_WIDTH: f32 = 1.0;
 const SOLID_ALPHA: f32 = 0.55;
@@ -101,8 +100,7 @@ pub(crate) fn map_view(
         .overflow_hidden()
         .rounded(px(MAP_RADIUS))
         .bg(input.look.veil)
-        .child(lines)
-        .child(hint(input.look));
+        .child(lines);
     if input.camera.zoom >= DIGEST_ZOOM {
         let names = scene.groups.iter().map(|group| group_label(group, input));
         map = map.children(names);
@@ -123,7 +121,7 @@ pub(crate) fn map_view(
     for (index, one) in scene.boxes.iter().enumerate() {
         boxes.push(box_element(one, index, input, cx));
     }
-    let buttons = zoom_buttons(input, cx);
+    let buttons = map_buttons(input, cx);
     map = map
         .children(badges)
         .children(dots)
@@ -162,7 +160,7 @@ pub(crate) fn cluster_camera(
     terminal: &TerminalId,
     size: (f32, f32),
 ) -> Option<Camera> {
-    let clear = (size.0, size.1 - BUTTONS_BAND - HINT_BAND);
+    let clear = (size.0, size.1 - BUTTONS_BAND);
     let fitted = Camera::fitting_cluster(scene, terminal, clear)?;
     let below = fitted.moved_by(0.0, BUTTONS_BAND);
     Some(below)
@@ -170,7 +168,7 @@ pub(crate) fn cluster_camera(
 
 /// The camera on every agent, fitted below the map's buttons.
 pub(crate) fn everything_camera(scene: &Scene, size: (f32, f32)) -> Camera {
-    let clear = (size.0, size.1 - BUTTONS_BAND - HINT_BAND);
+    let clear = (size.0, size.1 - BUTTONS_BAND);
     let fitted = Camera::fitting(scene, clear);
     fitted.moved_by(0.0, BUTTONS_BAND)
 }

@@ -58,7 +58,10 @@ impl Camera {
         let own_box = scene.boxes.iter().find(|one| one.key == key)?;
         let own_dots = scene.dots.iter().filter(|dot| dot.terminal == *terminal);
         let own_boxes = std::iter::once(own_box);
-        let bounds = bounds_of(own_boxes, own_dots)?;
+        let mut bounds = bounds_of(own_boxes, own_dots)?;
+        if own_box.group.is_some() {
+            pad_for_region(&mut bounds);
+        }
         let camera = fitted(&bounds, size, CLUSTER_MAX_ZOOM);
         Some(camera)
     }
@@ -149,32 +152,38 @@ fn grow(bounds: &mut Option<Bounds>, reach: Bounds) {
 
 fn include_groups(bounds: &mut Option<Bounds>, groups: &[SceneGroup]) {
     for group in groups {
-        let Some(first) = group.parts.iter().flatten().next() else {
+        let Some(first) = group.outline.first() else {
             continue;
         };
         let mut reach = Bounds {
-            left: first.0,
-            top: first.1,
-            right: first.0,
-            bottom: first.1,
+            left: first.at.0,
+            top: first.at.1,
+            right: first.at.0,
+            bottom: first.at.1,
         };
-        for (x, y) in group.parts.iter().flatten() {
-            reach.left = reach.left.min(*x);
-            reach.top = reach.top.min(*y);
-            reach.right = reach.right.max(*x);
-            reach.bottom = reach.bottom.max(*y);
+        for corner in &group.outline {
+            let (x, y) = corner.at;
+            reach.left = reach.left.min(x);
+            reach.top = reach.top.min(y);
+            reach.right = reach.right.max(x);
+            reach.bottom = reach.bottom.max(y);
         }
-        reach.left -= GROUP_PADDING;
-        reach.right += GROUP_PADDING;
-        reach.bottom += GROUP_PADDING;
-        reach.top -= GROUP_PADDING + GROUP_LABEL_GAP + GROUP_LABEL_HEIGHT;
+        pad_for_region(&mut reach);
         grow(bounds, reach);
     }
+}
+
+fn pad_for_region(reach: &mut Bounds) {
+    reach.left -= GROUP_PADDING;
+    reach.right += GROUP_PADDING;
+    reach.bottom += GROUP_PADDING;
+    reach.top -= GROUP_PADDING + GROUP_LABEL_GAP + GROUP_LABEL_HEIGHT;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_map::geometry::Corner;
     use crate::agent_map::scene::box_width;
 
     const BOX_NAME: &str = "agent";
@@ -192,6 +201,14 @@ mod tests {
             state: None,
             width: box_width(BOX_NAME),
             group: None,
+        }
+    }
+
+    fn flat_corner(at: (f32, f32)) -> Corner {
+        Corner {
+            enter: at,
+            at,
+            leave: at,
         }
     }
 
@@ -286,11 +303,12 @@ mod tests {
             id: taco_protocol::TabGroupId("g".to_string()),
             name: "g".to_string(),
             place: 0,
-            parts: vec![
-                vec![(-350.0, -15.0), (-250.0, -15.0), (-250.0, 15.0)],
-                vec![(250.0, -15.0), (350.0, -15.0), (350.0, 15.0)],
+            outline: vec![
+                flat_corner((-350.0, -15.0)),
+                flat_corner((350.0, -15.0)),
+                flat_corner((350.0, 15.0)),
+                flat_corner((-350.0, 15.0)),
             ],
-            bridges: Vec::new(),
             label_at: (0.0, -15.0),
         };
         let grouped = Scene {

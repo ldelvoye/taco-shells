@@ -1,5 +1,52 @@
 pub(crate) type Point = (f32, f32);
 
+/// One rounded corner of an outline: a straight run to `enter`, then a curve bending at `at` to `leave`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Corner {
+    pub(crate) enter: Point,
+    pub(crate) at: Point,
+    pub(crate) leave: Point,
+}
+
+/// The corners of a convex outline, each cut back along its two edges so the curve through it stays within `depth` of the corner.
+pub(crate) fn rounded(outline: &[Point], depth: f32, most: f32) -> Vec<Corner> {
+    let mut corners = Vec::new();
+    if outline.len() < 3 {
+        for at in outline {
+            corners.push(Corner {
+                enter: *at,
+                at: *at,
+                leave: *at,
+            });
+        }
+        return corners;
+    }
+
+    let count = outline.len();
+    for (index, at) in outline.iter().enumerate() {
+        let before = outline[(index + count - 1) % count];
+        let after = outline[(index + 1) % count];
+        let d_in = distance_between(*at, before);
+        let d_out = distance_between(*at, after);
+        let u_in = ((before.0 - at.0) / d_in, (before.1 - at.1) / d_in);
+        let u_out = ((after.0 - at.0) / d_out, (after.1 - at.1) / d_out);
+
+        let mut cut = most.min(d_in / 2.0).min(d_out / 2.0);
+        let alignment = u_in.0 * u_out.0 + u_in.1 * u_out.1;
+        let half_cos = ((1.0 + alignment) / 2.0).sqrt();
+        if half_cos >= 1e-3 {
+            // The curve passes cut * half_cos / 2 from the corner, which the region's padding has to cover.
+            cut = cut.min(2.0 * depth / half_cos);
+        }
+        corners.push(Corner {
+            enter: (at.0 + u_in.0 * cut, at.1 + u_in.1 * cut),
+            at: *at,
+            leave: (at.0 + u_out.0 * cut, at.1 + u_out.1 * cut),
+        });
+    }
+    corners
+}
+
 /// The convex hull of these points, counter-clockwise from the lowest-x point; fewer than three distinct points come back as they are.
 pub(crate) fn convex_hull(points: &[Point]) -> Vec<Point> {
     let mut sorted = points.to_vec();
@@ -113,5 +160,48 @@ mod tests {
         let pair = [(3.0, 1.0), (8.0, 4.0)];
         assert_eq!(convex_hull(&pair), pair.to_vec());
         assert_eq!(convex_hull(&[]), Vec::<Point>::new());
+    }
+
+    #[test]
+    fn a_rounded_corner_is_cut_by_the_smallest_of_its_limits_and_its_curve_stays_within_depth() {
+        let square = |side: f32| [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)];
+        let nearest_curve_point = |corner: &Corner| {
+            let sum_x = corner.enter.0 + 2.0 * corner.at.0 + corner.leave.0;
+            let sum_y = corner.enter.1 + 2.0 * corner.at.1 + corner.leave.1;
+            (sum_x / 4.0, sum_y / 4.0)
+        };
+
+        let generous = rounded(&square(100.0), 100.0, 1000.0);
+        assert_eq!(generous[0].enter, (0.0, 50.0));
+        assert_eq!(generous[0].leave, (50.0, 0.0));
+        assert_eq!(generous[1].enter, generous[0].leave);
+
+        let tight = rounded(&square(100.0), 5.0, 1000.0);
+        let cut = 2.0 * 5.0 / std::f32::consts::FRAC_1_SQRT_2;
+        assert!((tight[0].enter.1 - cut).abs() < 1e-3);
+        assert!((tight[0].leave.0 - cut).abs() < 1e-3);
+
+        let capped = rounded(&square(1000.0), 100.0, 140.0);
+        assert_eq!(capped[0].enter, (0.0, 140.0));
+
+        for (corners, depth) in [(&generous, 100.0), (&tight, 5.0), (&capped, 100.0)] {
+            for corner in corners {
+                let nearest = nearest_curve_point(corner);
+                let from_corner = distance_between(nearest, corner.at);
+                assert!(from_corner <= depth + 1e-3);
+            }
+        }
+
+        let pair = [(3.0, 1.0), (8.0, 4.0)];
+        let flat = rounded(&pair, 10.0, 140.0);
+        let expected: Vec<Corner> = pair
+            .iter()
+            .map(|at| Corner {
+                enter: *at,
+                at: *at,
+                leave: *at,
+            })
+            .collect();
+        assert_eq!(flat, expected);
     }
 }
