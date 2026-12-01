@@ -6,6 +6,7 @@ mod folder;
 mod hook;
 mod http;
 mod identity;
+mod map_tool;
 mod panel_text;
 mod post;
 mod server;

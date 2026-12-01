@@ -23,7 +23,7 @@ const STABLE_BUNDLE: [Check; 2] = [
         run: bundle::holds_only_stable_names_and_the_release_key,
     },
     Check {
-        name: "the bundled plugin program is the stable app's: it lists note, now and share for the stable name, none for the dev one, and approves its own tool",
+        name: "the bundled plugin program is the stable app's: it lists note, now, share and map for the stable name, none for the dev one, and approves its own tool",
         run: plugin::is_built_for_the_stable_channel,
     },
 ];
@@ -34,12 +34,16 @@ const BEFORE_LAUNCH: [Check; 2] = [
         run: bundle::holds_only_dev_names,
     },
     Check {
-        name: "the bundled plugin program is the dev app's: it lists note, now and share for the dev name, none for the stable one, and approves its own tool",
+        name: "the bundled plugin program is the dev app's: it lists note, now, share and map for the dev name, none for the stable one, and approves its own tool",
         run: plugin::is_built_for_the_dev_channel,
     },
 ];
 
-const LAUNCHED: [LaunchedCheck; 10] = [
+const LAUNCHED: [LaunchedCheck; 11] = [
+    LaunchedCheck {
+        name: "the bundled plugin's map tool reaches the running app, which refuses it while Agent Activity is off",
+        run: plugin::a_map_ask_reaches_the_app,
+    },
     LaunchedCheck {
         name: "a command typed into the terminal is answered on screen",
         run: window::a_typed_command_is_answered_on_screen,

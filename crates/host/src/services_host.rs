@@ -9,23 +9,24 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use taco_protocol::{
-    ConfigFile, HarnessId, HookCall, HookEvent, HookMessage, RuntimeAnswer, RuntimeQuery,
-    TerminalId,
+    ConfigFile, HarnessId, HookCall, HookEvent, HookMessage, MapAnswer, RuntimeAnswer,
+    RuntimeQuery, TerminalId,
 };
 use taco_services::{
     AgentMenuAction, AgentSetups, AgentSetupsHost, AnswerPart, ConfigChange, ConfigStore,
-    ConfigWriter, HookListener, ListenerEvent, PluginHeard, Question, QuestionKind, Refusal,
-    UpdateEvent, Updater, UpdaterHost, config_file_path, focus_port_path,
+    ConfigWriter, HookListener, ListenerEvent, MapQuestion, PluginHeard, Question, QuestionKind,
+    Refusal, UpdateEvent, Updater, UpdaterHost, config_file_path, focus_port_path,
 };
 use taco_settings::{Config, KeymapChange, SettingChange};
 
-use crate::ports::{ServicesOutput, WindowOutput, WindowSender};
+use crate::ports::{MapAsked, ServicesOutput, WindowOutput, WindowSender};
 use crate::runtime_client::RuntimeClient;
 use crate::supervised::spawn_supervised;
 use crate::terminal_settings::send_terminal_settings;
 use crate::workspace_host::{SessionRef, WorkspaceHost};
 
 const PORTS_TAKEN: &str = "Every focus port is taken, so agents' hooks cannot reach this app.";
+const ACTIVITY_OFF: &str = "Agent Activity is turned off in Taco Shells, so there is no map.";
 const ROUTE_NOT_STARTED: &str =
     "Agents' hooks cannot reach the terminals: the thread that routes them did not start.";
 const ROUTE_STOPPED: &str = "Agents' hooks stopped reaching the terminals after an internal error. Quit and reopen Taco Shells.";
@@ -39,6 +40,11 @@ const FORWARD_WAIT: Duration = Duration::from_secs(1);
 const SLOW_SETUP: Duration = Duration::from_millis(300);
 const SERVICES_PATIENCE: Duration = Duration::from_secs(2);
 
+struct Waits {
+    answer: Duration,
+    place: Duration,
+}
+
 type Slot<T> = Mutex<Option<T>>;
 type Work = Box<dyn FnOnce() + Send>;
 type SendSettings = Arc<dyn Fn(&Config) + Send + Sync>;
@@ -47,6 +53,7 @@ type OnConfigChange = Box<dyn Fn(Config) + Send + Sync>;
 enum Routed {
     Post(HookMessage),
     Question(Question),
+    MapAsk(MapQuestion),
 }
 
 enum ServicesCommand {
@@ -214,11 +221,11 @@ fn start_writer(
 // One message at a time, each waiting for its own answer, so the workspace hears a session's start before its first state.
 fn route_hooks(
     messages: Receiver<Routed>,
-    answer_wait: Duration,
-    place_wait: Duration,
+    waits: Waits,
     resolve: impl Fn(Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>>,
     deliver: impl Fn(HookEvent),
     ask: impl Fn(TerminalId, Question),
+    show_map: impl Fn(Option<TerminalId>, MapQuestion),
     activity_on: impl Fn() -> bool,
 ) {
     for routed in messages {
@@ -226,7 +233,7 @@ fn route_hooks(
             Routed::Post(message) => {
                 let pids = message.pids.clone();
                 let answered = resolve(pids);
-                let answer = answered.recv_timeout(answer_wait);
+                let answer = answered.recv_timeout(waits.answer);
                 if let Ok(Some(RuntimeAnswer::Terminal(Some(terminal)))) = answer {
                     let event = HookEvent {
                         terminal,
@@ -244,13 +251,29 @@ fn route_hooks(
                 }
                 let pids = question.message.pids.clone();
                 let answered = resolve(pids);
-                let answer = answered.recv_timeout(place_wait);
+                let answer = answered.recv_timeout(waits.place);
                 if let Ok(Some(RuntimeAnswer::Terminal(Some(terminal)))) = answer {
                     let _ = question.reply.send(AnswerPart::Placed(true));
                     ask(terminal, question);
                 } else {
                     let _ = question.reply.send(AnswerPart::Placed(false));
                 }
+            }
+            Routed::MapAsk(question) => {
+                if !activity_on() {
+                    let refused = MapAnswer::Refused(ACTIVITY_OFF.to_string());
+                    let _ = question.reply.send(refused);
+                    continue;
+                }
+                // The token let the ask in; its terminal only says which box is the asker's own.
+                let pids = question.pids.clone();
+                let answered = resolve(pids);
+                let answer = answered.recv_timeout(waits.place);
+                let mut you = None;
+                if let Ok(Some(RuntimeAnswer::Terminal(placed))) = answer {
+                    you = placed;
+                }
+                show_map(you, question);
             }
         }
     }
@@ -360,15 +383,28 @@ fn start_hook_route(
         let notes_on = ask_notes_on.load(Ordering::SeqCst);
         ask_workspace(question, terminal, notes_on, &asking);
     };
+    let map_window = window.clone();
+    let show_map = move |you, question: MapQuestion| {
+        let asked = MapAsked {
+            you,
+            ask: question.ask,
+            reply: question.reply,
+            answer_by: question.answer_by,
+        };
+        let _ = map_window.unbounded_send(WindowOutput::MapAsk(asked));
+    };
     let is_on = move || activity_on.load(Ordering::SeqCst);
     let route = move || {
         route_hooks(
             messages,
-            RUNTIME_ANSWER_WAIT,
-            taco_protocol::deadlines::QUESTION_PLACE,
+            Waits {
+                answer: RUNTIME_ANSWER_WAIT,
+                place: taco_protocol::deadlines::QUESTION_PLACE,
+            },
             resolve,
             deliver,
             ask,
+            show_map,
             is_on,
         )
     };
@@ -604,6 +640,12 @@ impl ServicesHost {
                     let _ = inbox.send(Routed::Question(question));
                 }
             }
+            ListenerEvent::MapAsk(question) => {
+                let inbox = locked(&routed_inbox);
+                if let Some(inbox) = inbox.as_ref() {
+                    let _ = inbox.send(Routed::MapAsk(question));
+                }
+            }
             ListenerEvent::UpdateCheck => {
                 let _ = checked_commands.send(ServicesCommand::CheckForUpdate);
             }
@@ -713,23 +755,28 @@ mod tests {
     use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
     use futures::channel::mpsc::UnboundedReceiver;
     use taco_protocol::{
-        ConfigFile, HarnessId, HookCall, HookEvent, HookMessage, RuntimeAnswer, TerminalId,
+        ConfigFile, HarnessId, HookCall, HookEvent, HookMessage, MapAnswer, MapAsk, RuntimeAnswer,
+        TerminalId,
     };
     use taco_services::{
-        AgentMenuAction, AnswerPart, ConfigStore, ConfigWriter, Question, QuestionKind,
-        config_file_path,
+        AgentMenuAction, AnswerPart, ConfigStore, ConfigWriter, MapQuestion, Question,
+        QuestionKind, config_file_path,
     };
     use taco_settings::{Config, ConfigTexts, SettingChange, resolve_config};
 
     use super::{
-        Inner, Routed, SERVICES_PATIENCE, SendSettings, ServicesCommand, ServicesHost, Slot, Work,
-        config_callback, locked, route_hooks, serve, settled_config, start_writer, stop_work,
+        Inner, Routed, SERVICES_PATIENCE, SendSettings, ServicesCommand, ServicesHost, Slot, Waits,
+        Work, config_callback, locked, route_hooks, serve, settled_config, start_writer, stop_work,
         taken,
     };
     use crate::ports::{ServicesOutput, WindowOutput, WindowSender};
 
     const WAIT: Duration = Duration::from_secs(2);
     const SHORT_ANSWER_WAIT: Duration = Duration::from_millis(50);
+    const SHORT_WAITS: Waits = Waits {
+        answer: SHORT_ANSWER_WAIT,
+        place: SHORT_ANSWER_WAIT,
+    };
     const AT_ONCE: Duration = Duration::from_millis(250);
 
     struct TempFolder {
@@ -860,6 +907,8 @@ mod tests {
 
     fn no_ask(_: TerminalId, _: Question) {}
 
+    fn no_map(_: Option<TerminalId>, _: MapQuestion) {}
+
     fn placed_unless_pid_is_12(pids: Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>> {
         let (answer, answered) = mpsc::channel();
         let found = match pids[0] {
@@ -942,11 +991,11 @@ mod tests {
         let route = thread::spawn(move || {
             route_hooks(
                 messages,
-                SHORT_ANSWER_WAIT,
-                SHORT_ANSWER_WAIT,
+                SHORT_WAITS,
                 resolve,
                 deliver,
                 no_ask,
+                no_map,
                 || true,
             )
         });
@@ -994,11 +1043,11 @@ mod tests {
             };
             route_hooks(
                 messages,
-                SHORT_ANSWER_WAIT,
-                SHORT_ANSWER_WAIT,
+                SHORT_WAITS,
                 placed_unless_pid_is_12,
                 |_| {},
                 ask,
+                no_map,
                 move || activity_on,
             );
 
@@ -1011,6 +1060,55 @@ mod tests {
             assert!(matches!(second, AnswerPart::Placed(false)));
             let asked = asked.lock().unwrap().clone();
             assert_eq!(asked, expected_asked, "activity on: {activity_on}");
+        }
+    }
+
+    #[test]
+    fn a_map_ask_reaches_the_window_with_the_askers_terminal_and_is_refused_while_agent_activity_is_off()
+     {
+        let cases = [
+            (true, vec![Some(terminal("terminal-11")), None]),
+            (false, Vec::new()),
+        ];
+        for (activity_on, expected_shown) in cases {
+            let (inbox, messages) = unbounded();
+            let (first_reply, first_replies) = mpsc::channel();
+            let (second_reply, second_replies) = mpsc::channel();
+            for (pid, reply) in [(11, first_reply), (12, second_reply)] {
+                let ask = MapQuestion {
+                    pids: vec![pid],
+                    ask: MapAsk::Look,
+                    reply,
+                    answer_by: Instant::now() + WAIT,
+                };
+                inbox.send(Routed::MapAsk(ask)).unwrap();
+            }
+            drop(inbox);
+
+            let shown = Arc::new(Mutex::new(Vec::new()));
+            let shown_in_route = Arc::clone(&shown);
+            let show_map = move |you: Option<TerminalId>, _: MapQuestion| {
+                let mut shown = shown_in_route.lock().unwrap();
+                shown.push(you);
+            };
+            route_hooks(
+                messages,
+                SHORT_WAITS,
+                placed_unless_pid_is_12,
+                |_| {},
+                no_ask,
+                show_map,
+                move || activity_on,
+            );
+
+            let shown = shown.lock().unwrap().clone();
+            assert_eq!(shown, expected_shown, "activity on: {activity_on}");
+            if !activity_on {
+                for replies in [first_replies, second_replies] {
+                    let answer = replies.recv_timeout(WAIT).unwrap();
+                    assert!(matches!(answer, MapAnswer::Refused(_)), "{answer:?}");
+                }
+            }
         }
     }
 
@@ -1036,11 +1134,11 @@ mod tests {
         };
         route_hooks(
             messages,
-            SHORT_ANSWER_WAIT,
-            SHORT_ANSWER_WAIT,
+            SHORT_WAITS,
             placed_unless_pid_is_12,
             deliver,
             ask,
+            no_map,
             || true,
         );
 

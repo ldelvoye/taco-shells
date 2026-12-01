@@ -1,8 +1,12 @@
 //! The window's contracts with the hosts: requests out to the workspace and the services, and everything sent back to the window's thread.
 
+use std::sync::mpsc;
+use std::time::Instant;
+
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use taco_protocol::{
-    ActivityEvent, ActivityRequest, AgentMap, DrawnState, HarnessId, RequestReply, WorkspaceRequest,
+    ActivityEvent, ActivityRequest, AgentMap, DrawnState, HarnessId, MapAnswer, MapAsk,
+    RequestReply, TerminalId, WorkspaceRequest,
 };
 use taco_services::{AgentMenuAction, AgentSetupView};
 use taco_settings::{CommandId, Config, KeymapChange, SettingChange};
@@ -52,11 +56,22 @@ pub enum ServicesOutput {
     },
 }
 
+/// An agent's ask about the map, for the window's thread to answer.
+pub struct MapAsked {
+    /// The asker's terminal, when it is one of this window's.
+    pub you: Option<TerminalId>,
+    pub ask: MapAsk,
+    pub reply: mpsc::Sender<MapAnswer>,
+    /// Past this the agent has been told nothing was done, so the ask must not be carried out.
+    pub answer_by: Instant,
+}
+
 /// Everything sent to the window's thread, in the order it is applied.
 pub enum WindowOutput {
     State(DrawnState),
     Replied { token: u64, reply: RequestReply },
     Activity(ActivityEvent),
     AgentMap(AgentMap),
+    MapAsk(MapAsked),
     Services(ServicesOutput),
 }

@@ -9,5 +9,6 @@ pub mod wiring;
 mod workspace_host;
 
 pub use ports::{
-    ServicesOutput, ServicesPort, WindowOutput, WindowReceiver, WindowSender, WorkspacePort,
+    MapAsked, ServicesOutput, ServicesPort, WindowOutput, WindowReceiver, WindowSender,
+    WorkspacePort,
 };

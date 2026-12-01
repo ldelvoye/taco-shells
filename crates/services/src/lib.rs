@@ -33,7 +33,8 @@ pub use config_files::{
 pub use config_store::ConfigStore;
 pub use config_writer::{ConfigChange, ConfigWriter, Refusal};
 pub use hook_listener::{
-    AnswerPart, FOCUS_PORTS, HookListener, ListenerEvent, OnDelivered, Question, QuestionKind,
+    AnswerPart, FOCUS_PORTS, HookListener, ListenerEvent, MapQuestion, OnDelivered, Question,
+    QuestionKind,
 };
 pub use plugin_folder::refresh_plugin_folder;
 pub use settings_edit::PluginDirsEdit;

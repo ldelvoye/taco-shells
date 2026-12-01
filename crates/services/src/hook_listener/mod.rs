@@ -1,4 +1,5 @@
 mod http;
+mod map_asks;
 mod messages;
 mod questions;
 #[cfg(test)]
@@ -14,12 +15,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use taco_protocol::routes::{CONTEXT, STOP};
+use taco_protocol::routes::{AGENT_MAP, CONTEXT, STOP};
 use taco_protocol::{HookMessage, deadlines};
 
 use taco_protocol::TOKEN_FILE_NAME;
 
 use http::{body_cap, drain_body, parse_head, read_body, read_head, write_response};
+pub use map_asks::MapQuestion;
+use map_asks::ask_map;
 use messages::parse_message;
 use questions::ask_question;
 pub use questions::{AnswerPart, OnDelivered, Question, QuestionKind};
@@ -38,6 +41,7 @@ type OnEvent = Box<dyn Fn(ListenerEvent) + Send + Sync>;
 pub enum ListenerEvent {
     Hook(HookMessage),
     Question(Question),
+    MapAsk(MapQuestion),
     UpdateCheck,
 }
 
@@ -241,6 +245,10 @@ fn handle(mut stream: TcpStream, deadline: Instant, serving: &Serving) {
     };
 
     let sent_token = head.token.as_deref();
+    if head.route == AGENT_MAP {
+        ask_map(stream, sent_token, &body, answer_by, serving);
+        return;
+    }
     let is_question = head.route == CONTEXT || head.route == STOP;
     if is_question {
         ask_question(stream, &head.route, sent_token, &body, answer_by, serving);
@@ -266,7 +274,9 @@ mod tests {
     use std::sync::mpsc;
 
     use taco_protocol::routes::{AGENT_HOOK, SESSION_END, SESSION_START, SESSION_STATE};
-    use taco_protocol::{AgentSignal, HookCall, PORT_FILE_NAME, TOKEN_HEADER};
+    use taco_protocol::{
+        AgentSignal, HookCall, MapAnswer, MapAsk, MapAskBody, PORT_FILE_NAME, TOKEN_HEADER,
+    };
 
     use super::test_support::*;
     use super::*;
@@ -811,6 +821,59 @@ mod tests {
         let sender = late_sender.lock().unwrap().take().unwrap();
         sender.join().unwrap();
         assert!(!late_delivered.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_map_ask_is_answered_with_what_the_window_says() {
+        let (sender, receiver) = mpsc::channel();
+        let asked = start_questioned(move |event| {
+            let _ = sender.send(event);
+        });
+        let port = asked.port;
+        let headers = &asked.token_header;
+        let sent = MapAskBody {
+            pids: vec![4, 5],
+            ask: MapAsk::Focus {
+                target: "agent:t1".to_string(),
+            },
+        };
+        let body = serde_json::to_string(&sent).unwrap();
+
+        let answering = {
+            let body = body.clone();
+            let headers = headers.clone();
+            thread::spawn(move || {
+                post_for_reply(port, "POST", AGENT_MAP, &headers, body.as_bytes())
+            })
+        };
+        let ListenerEvent::MapAsk(question) = next_event(&receiver) else {
+            panic!("not a map ask");
+        };
+        assert_eq!(question.pids, sent.pids);
+        assert_eq!(question.ask, sent.ask);
+        let said = MapAnswer::Refused("No map is on screen.".to_string());
+        question.reply.send(said.clone()).unwrap();
+        let (status, reply) = answering.join().unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<MapAnswer>(&reply).unwrap(), said);
+
+        let (status, reply) = post_for_reply(port, "POST", AGENT_MAP, headers, body.as_bytes());
+        assert_eq!(status, 200);
+        let unanswered = MapAnswer::Refused("Taco Shells' window did not answer in time.".into());
+        assert_eq!(
+            serde_json::from_str::<MapAnswer>(&reply).unwrap(),
+            unanswered
+        );
+        let ListenerEvent::MapAsk(_held) = next_event(&receiver) else {
+            panic!("not a map ask");
+        };
+
+        let wrong = format!("{TOKEN_HEADER}: nope\r\n");
+        let (status, _) = post_for_reply(port, "POST", AGENT_MAP, &wrong, body.as_bytes());
+        assert_eq!(status, 403);
+        let (status, _) = post_for_reply(port, "POST", AGENT_MAP, headers, b"{\"pids\":[1]}");
+        assert_eq!(status, 400);
+        assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]

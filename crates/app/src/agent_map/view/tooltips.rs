@@ -25,7 +25,7 @@ const REPORTED_LEAD: &str = "Reported: ";
 
 /// What a tooltip on the map says: a bold first line, then its lines.
 #[derive(Clone)]
-pub(super) struct Tip {
+pub(crate) struct Tip {
     title: String,
     lines: Vec<TipLine>,
 }
@@ -48,6 +48,26 @@ enum TipLine {
 struct TipView {
     tip: Tip,
     look: Look,
+}
+
+impl Tip {
+    /// The tooltip as lines of plain text, its title first.
+    pub(crate) fn text_lines(&self) -> Vec<String> {
+        let mut lines = vec![self.title.clone()];
+        for line in &self.lines {
+            match line {
+                TipLine::Plain(text) | TipLine::Muted(text) => lines.push(text.clone()),
+                TipLine::Led { lead, text } => lines.push(format!("{lead}{text}")),
+                TipLine::Said { lead, digest, text } => {
+                    lines.push(format!("{lead}{digest}"));
+                    if let Some(text) = text {
+                        lines.push(text.clone());
+                    }
+                }
+            }
+        }
+        lines
+    }
 }
 
 impl Render for TipView {
@@ -96,7 +116,7 @@ pub(super) fn with_tip(
 }
 
 /// A subagent's tooltip: its description, how it stands, what it was asked and what it reported.
-pub(super) fn dot_tip(dot: &SceneDot, map: &AgentMap) -> Tip {
+pub(crate) fn dot_tip(dot: &SceneDot, map: &AgentMap) -> Tip {
     let mut lines = Vec::new();
     if let Some(subagent) = subagent_of(map, &dot.terminal, &dot.id) {
         lines.push(TipLine::Muted(standing(subagent)));
@@ -114,7 +134,7 @@ pub(super) fn dot_tip(dot: &SceneDot, map: &AgentMap) -> Tip {
 }
 
 /// An agent's tooltip: its name, its subagents, and its now line when it is the selected one.
-pub(super) fn box_tip(one: &SceneBox, scene: &Scene, now_line: Option<&str>) -> Tip {
+pub(crate) fn box_tip(one: &SceneBox, scene: &Scene, now_line: Option<&str>) -> Tip {
     let mut lines = Vec::new();
     if let BoxKey::Agent(terminal) = &one.key {
         let summary = subagent_summary(scene, terminal);
@@ -130,7 +150,7 @@ pub(super) fn box_tip(one: &SceneBox, scene: &Scene, now_line: Option<&str>) -> 
 }
 
 /// A talk's tooltip: its newest messages with their times and senders.
-pub(super) fn badge_tip(talk: &MapTalk, scene: &Scene) -> Tip {
+pub(crate) fn badge_tip(talk: &MapTalk, scene: &Scene) -> Tip {
     let (own_key, peer_key) = talk_ends(talk);
     let own = name_of(scene, &own_key);
     let peer = name_of(scene, &peer_key);

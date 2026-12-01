@@ -1,0 +1,49 @@
+use serde_json::{Value, json};
+
+use taco_protocol::{MapAnswer, MapAsk};
+
+pub(crate) const USAGE: &str = "map needs an action: look, zoom (factor), move (dx, dy), focus (target), fit, full (open) or hover (target)";
+pub(crate) const NO_ANSWER: &str =
+    "Taco Shells did not answer. It may be busy, or not the same version as this plugin.";
+
+fn text_result(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text}]})
+}
+
+fn error_result(text: &str) -> Value {
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": true,
+    })
+}
+
+fn answer_result(answer: MapAnswer) -> Value {
+    let shown = match answer {
+        MapAnswer::Look(look) => serde_json::to_string(&look),
+        MapAnswer::Hover(hover) => serde_json::to_string(&hover),
+        MapAnswer::Refused(reason) => return error_result(&reason),
+    };
+    match shown {
+        Ok(text) => text_result(&text),
+        Err(problem) => error_result(&problem.to_string()),
+    }
+}
+
+pub fn map_result(
+    arguments: Option<&Value>,
+    ask_map: &dyn Fn(MapAsk) -> Option<MapAnswer>,
+) -> Value {
+    let Some(arguments) = arguments else {
+        return error_result(USAGE);
+    };
+    let parsed = serde_json::from_value::<MapAsk>(arguments.clone());
+    let Ok(ask) = parsed else {
+        return error_result(USAGE);
+    };
+
+    let answer = ask_map(ask);
+    let Some(answer) = answer else {
+        return error_result(NO_ANSWER);
+    };
+    answer_result(answer)
+}

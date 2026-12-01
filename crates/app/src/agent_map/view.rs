@@ -23,7 +23,8 @@ mod tooltips;
 
 use controls::{BUTTONS_BAND, HINT_BAND, hint, with_gestures, zoom_buttons};
 pub(crate) use full::full_view;
-use tooltips::{badge_tip, box_tip, dot_tip, with_tip};
+use tooltips::with_tip;
+pub(crate) use tooltips::{badge_tip, box_tip, dot_tip};
 
 pub(crate) const PINNED_HEIGHT: f32 = 190.0;
 const SCROLL_ZOOM_STEP: f32 = 1.12;
@@ -479,7 +480,7 @@ fn label_element(dot: &SceneDot, input: &MapInput) -> Div {
         .child(text)
 }
 
-fn cut(text: &str, most: usize) -> String {
+pub(crate) fn cut(text: &str, most: usize) -> String {
     let count = text.chars().count();
     if count <= most {
         return text.to_string();
