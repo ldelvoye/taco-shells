@@ -627,6 +627,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rows_group_is_its_tab_group_by_its_place_in_the_list() {
+        let tab_group = |id: &str, name: &str| TabGroup {
+            id: taco_protocol::TabGroupId(id.to_string()),
+            name: name.to_string(),
+            collapsed: false,
+        };
+        let listed = [tab_group("g1", "billing"), tab_group("g2", "docs")];
+        let row_in = |id: Option<&str>| Row {
+            terminal: terminal("t1"),
+            title: "claude".to_string(),
+            tab_group: id.map(|id| taco_protocol::TabGroupId(id.to_string())),
+        };
+
+        let second = group_of(&row_in(Some("g2")), &listed).unwrap();
+        assert_eq!(second.id, taco_protocol::TabGroupId("g2".to_string()));
+        assert_eq!(second.name, "docs");
+        assert_eq!(second.place, 1);
+
+        assert_eq!(group_of(&row_in(None), &listed), None);
+        assert_eq!(group_of(&row_in(Some("gone")), &listed), None);
+    }
+
     fn dot(name: &str, id: &str) -> SceneDot {
         SceneDot {
             terminal: terminal(name),

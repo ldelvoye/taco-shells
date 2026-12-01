@@ -15,6 +15,7 @@ const BOX_CLEARANCE: f32 = 4.0;
 
 type Rectangle = (f32, f32, f32, f32);
 
+/// Whether a talk's badge is drawn as its recap rather than its count: zoomed in enough, and clear of every box.
 pub(crate) fn pill_reads(badge: &SceneBadge, scene: &Scene, camera: Camera) -> bool {
     if camera.zoom < DIGEST_ZOOM {
         return false;

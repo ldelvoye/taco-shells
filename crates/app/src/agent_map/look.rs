@@ -219,11 +219,7 @@ mod tests {
         TerminalId(name.to_string())
     }
 
-    fn scene_box(key: BoxKey, x: f32) -> SceneBox {
-        let mut group = None;
-        if x == 100.0 {
-            group = Some("billing".to_string());
-        }
+    fn scene_box(key: BoxKey, x: f32, group: Option<&str>) -> SceneBox {
         SceneBox {
             key,
             x,
@@ -231,7 +227,7 @@ mod tests {
             name: "name".to_string(),
             state: None,
             width: box_width("name"),
-            group,
+            group: group.map(str::to_string),
         }
     }
 
@@ -263,9 +259,9 @@ mod tests {
     fn a_look_names_what_is_drawn_and_what_is_in_view() {
         let scene = Scene {
             boxes: vec![
-                scene_box(BoxKey::Agent(terminal("t1")), 0.0),
-                scene_box(BoxKey::Agent(terminal("t2")), 100.0),
-                scene_box(BoxKey::Outside("far".to_string()), 5000.0),
+                scene_box(BoxKey::Agent(terminal("t1")), 0.0, None),
+                scene_box(BoxKey::Agent(terminal("t2")), 100.0, Some("billing")),
+                scene_box(BoxKey::Outside("far".to_string()), 5000.0, None),
             ],
             dots: vec![scene_dot("a", 60.0), scene_dot("b", 70.0)],
             badges: vec![SceneBadge {

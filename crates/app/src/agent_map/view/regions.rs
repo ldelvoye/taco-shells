@@ -22,7 +22,7 @@ struct Pass {
     border: f32,
 }
 
-/// Paints every tab group's region under the lines.
+/// Every tab group's region, painted under the lines.
 pub(super) fn paint_regions(
     scene: &Scene,
     camera: Camera,
