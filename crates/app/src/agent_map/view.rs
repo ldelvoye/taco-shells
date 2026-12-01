@@ -9,6 +9,10 @@ use gpui::{
 use taco_protocol::{AgentMap, RowState, TerminalId};
 
 use super::camera::{Camera, DIGEST_ZOOM, LABEL_ZOOM};
+use super::pills::{
+    DIGEST_CHARACTERS, DIGEST_HEIGHT, DIGEST_PADDING_X, DIGEST_RADIUS, DIGEST_SMALLEST_SCALE,
+    DIGEST_TEXT_SIZE, pill_reads,
+};
 use super::scene::{
     BOX_HEIGHT, BOX_MAX_WIDTH, BOX_MIN_WIDTH, BoxKey, CUT_MARK, DOT_SIZE, Scene, SceneBadge,
     SceneBox, SceneDot, SceneLine,
@@ -19,10 +23,12 @@ use crate::window::{MapPlace, WindowView};
 
 mod controls;
 mod full;
+mod regions;
 mod tooltips;
 
 use controls::{BUTTONS_BAND, HINT_BAND, hint, with_gestures, zoom_buttons};
 pub(crate) use full::full_view;
+use regions::{group_label, paint_regions};
 use tooltips::with_tip;
 pub(crate) use tooltips::{badge_tip, box_tip, dot_tip};
 
@@ -41,13 +47,6 @@ const BOX_GAP: f32 = 7.0;
 const BOX_TEXT_SIZE: f32 = 12.0;
 const BADGE_SIZE: f32 = 16.0;
 const BADGE_TEXT_SIZE: f32 = 10.0;
-const DIGEST_TEXT_SIZE: f32 = 10.5;
-const DIGEST_HEIGHT: f32 = 18.0;
-const DIGEST_RADIUS: f32 = 8.0;
-const DIGEST_PADDING_X: f32 = 6.0;
-const DIGEST_CHARACTERS: usize = 32;
-// A digest scales with the map between this and 1, so it stays readable zoomed out and never outgrows the boxes.
-const DIGEST_SMALLEST_SCALE: f32 = 0.8;
 // Wider than any cut digest, so the pill inside is centred on its line's middle.
 const DIGEST_SPOT_WIDTH: f32 = 280.0;
 const LABEL_TEXT_SIZE: f32 = 8.5;
@@ -104,6 +103,10 @@ pub(crate) fn map_view(
         .bg(input.look.veil)
         .child(lines)
         .child(hint(input.look));
+    if input.camera.zoom >= DIGEST_ZOOM {
+        let names = scene.groups.iter().map(|group| group_label(group, input));
+        map = map.children(names);
+    }
     if input.camera.zoom >= LABEL_ZOOM {
         let labels = scene.dots.iter().map(|dot| label_element(dot, input));
         map = map.children(labels);
@@ -185,6 +188,7 @@ fn lines_canvas(input: &MapInput) -> Canvas<()> {
     let camera = input.camera;
     let solid = input.look.secondary_text.opacity(SOLID_ALPHA);
     let dashed = input.look.secondary_text;
+    let look = input.look.clone();
     let recorded = input.recorded.clone();
     let record = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
         let resized = recorded.bounds.get().size != bounds.size;
@@ -196,6 +200,7 @@ fn lines_canvas(input: &MapInput) -> Canvas<()> {
         }
     };
     let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        paint_regions(&scene, camera, &look, bounds.origin, window);
         for line in &scene.lines {
             let Some(path) = line_path(line, camera, bounds.origin) else {
                 continue;
@@ -424,7 +429,7 @@ fn digest_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
 }
 
 fn badge_element(badge: &SceneBadge, input: &MapInput) -> AnyElement {
-    if input.camera.zoom < DIGEST_ZOOM {
+    if !pill_reads(badge, &input.scene, input.camera) {
         let count = count_element(badge, input);
         let tipped = with_talk_tip(count, badge, input);
         return tipped.into_any_element();

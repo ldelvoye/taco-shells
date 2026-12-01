@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 use taco_agents::{HarnessSetup, activity_tool_prefix, reduced_payload};
 use taco_host::WindowOutput;
 use taco_protocol::{
-    AgentMap, AgentSignal, DrawnState, HarnessId, HookCall, HookEvent, Panel, Peer, RequestReply,
-    RowState, RuntimeReport, TabGroupId, TerminalId, WorkspaceRequest,
+    AgentMap, AgentSignal, Dragged, DrawnState, DropPlace, HarnessId, HookCall, HookEvent, Panel,
+    Peer, RequestReply, RowState, RuntimeReport, TabGroupId, TerminalId, WorkspaceRequest,
 };
 use taco_services::{
     AgentMenuAction, AgentSetupNotice, AgentSetupNoticeKind, AgentSetupView, changed_file_text,
@@ -95,6 +95,7 @@ const MIXED_ROWS: [FixtureRow; 7] = [
 const ASKED: &str = "asked";
 const WORKING_ROW: usize = 0;
 const NEEDS_ROW: usize = 2;
+const BILLING_GROUP: &str = "billing";
 const DONE_ROW: usize = 3;
 // Enough retries that the workspace's 200-entry page starts inside the nudged fix's noted stretch.
 const PAGED_RETRIES: usize = 90;
@@ -374,7 +375,15 @@ impl Fixture {
             let opened = terminal_at(0);
             inputs.close(&opened);
         } else {
-            mixed_rows(&mut inputs);
+            let tab_groups = mixed_rows(&mut inputs);
+            if self == Self::AgentMap {
+                let review = terminal_at(NEEDS_ROW);
+                let working = terminal_at(WORKING_ROW);
+                if let Some(billing) = tab_groups.get(BILLING_GROUP) {
+                    inputs.drop_into(&review, NEEDS_ROW, billing);
+                }
+                inputs.select(&working);
+            }
             self.agent_logs(&mut inputs);
         }
         match self {
@@ -542,6 +551,17 @@ impl Inputs {
         };
         self.request(renamed);
         Some(id)
+    }
+
+    fn drop_into(&mut self, terminal: &TerminalId, index: usize, tab_group: &TabGroupId) {
+        let request = WorkspaceRequest::Dropped {
+            dragged: Dragged::Row(terminal.clone()),
+            place: DropPlace {
+                index,
+                tab_group: Some(tab_group.clone()),
+            },
+        };
+        self.request(request);
     }
 
     fn resize_activity(&mut self, size: f32) {
@@ -817,8 +837,8 @@ fn terminal_at(index: usize) -> TerminalId {
     TerminalId(format!("t{index}"))
 }
 
-fn mixed_rows(inputs: &mut Inputs) {
-    let mut tab_groups: BTreeMap<&str, TabGroupId> = BTreeMap::new();
+fn mixed_rows(inputs: &mut Inputs) -> BTreeMap<&'static str, TabGroupId> {
+    let mut tab_groups: BTreeMap<&'static str, TabGroupId> = BTreeMap::new();
     for (index, fixture_row) in MIXED_ROWS.iter().enumerate() {
         let terminal = terminal_at(index);
         let opened_at_launch = index == 0;
@@ -860,6 +880,7 @@ fn mixed_rows(inputs: &mut Inputs) {
             inputs.agent(&terminal, index, &directory_text, state);
         }
     }
+    tab_groups
 }
 
 const fn entry(minutes_ago: u64, tool: &'static str, text: &'static str) -> FixtureEntry {

@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use taco_protocol::{
-    AgentMap, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TerminalId,
+    AgentMap, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TabGroupId, TerminalId,
 };
 
-use super::layout::{Layout, Spring, Wanted};
+use super::groups::{SceneGroup, groups_in};
+use super::layout::{Cluster, Layout, Spring, Wanted};
 
 pub(crate) const BOX_MIN_WIDTH: f32 = 72.0;
 pub(crate) const BOX_MAX_WIDTH: f32 = 320.0;
@@ -32,6 +33,8 @@ const OUTSIDE_CHARGE: f32 = -900.0;
 const TALK_LENGTH: f32 = 280.0;
 // Weak, so two agents that talked drift together without dragging their arcs along.
 const TALK_STRENGTH: f32 = 0.25;
+const GROUP_GAP: f32 = 60.0;
+const GROUP_STRENGTH: f32 = 0.5;
 const MIN_ARC_RADIUS: f32 = 88.0;
 const MAX_ARC_STEP: f32 = 0.5;
 const ARC_GAP: f32 = 30.0;
@@ -54,12 +57,22 @@ pub(crate) enum BodyKey {
     },
 }
 
+/// The tab group a box's terminal is in.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BoxGroup {
+    pub(crate) id: TabGroupId,
+    pub(crate) name: String,
+    /// The tab group's place among the arrangement's tab groups, which picks its colour.
+    pub(crate) place: usize,
+}
+
 /// A terminal that holds an agent, as the terminal list names it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AgentBox {
     pub(crate) terminal: TerminalId,
     pub(crate) name: String,
     pub(crate) state: RowState,
+    pub(crate) group: Option<BoxGroup>,
 }
 
 /// What a drawn box stands for.
@@ -79,6 +92,7 @@ pub(crate) struct SceneBox {
     pub(crate) state: Option<RowState>,
     /// The box's drawn width as estimated from its name.
     pub(crate) width: f32,
+    pub(crate) group: Option<String>,
 }
 
 /// A subagent, at its place on its batch's arc.
@@ -120,6 +134,14 @@ pub(crate) struct Scene {
     pub(crate) dots: Vec<SceneDot>,
     pub(crate) lines: Vec<SceneLine>,
     pub(crate) badges: Vec<SceneBadge>,
+    pub(crate) groups: Vec<SceneGroup>,
+}
+
+/// What the layout simulates for a map: its bodies, the springs between them, and which bodies belong together.
+pub(crate) struct Bodies {
+    pub(crate) wanted: Vec<Wanted<BodyKey>>,
+    pub(crate) springs: Vec<Spring<BodyKey>>,
+    pub(crate) clusters: Vec<Cluster<BodyKey>>,
 }
 
 impl From<BoxKey> for BodyKey {
@@ -131,11 +153,8 @@ impl From<BoxKey> for BodyKey {
     }
 }
 
-/// The bodies and springs the layout needs for this map and these boxes.
-pub(crate) fn bodies_for(
-    map: &AgentMap,
-    boxes: &[AgentBox],
-) -> (Vec<Wanted<BodyKey>>, Vec<Spring<BodyKey>>) {
+/// The bodies, springs and clusters the layout needs for this map and these boxes.
+pub(crate) fn bodies_for(map: &AgentMap, boxes: &[AgentBox]) -> Bodies {
     let mut wanted = Vec::new();
     let mut springs = Vec::new();
 
@@ -153,7 +172,15 @@ pub(crate) fn bodies_for(
         }
     }
     add_talks(map, boxes, &mut wanted, &mut springs);
-    (wanted, springs)
+
+    let members = members_by_group(boxes);
+    add_group_springs(&members, &mut springs);
+    let clusters = clusters_of(&members, &wanted);
+    Bodies {
+        wanted,
+        springs,
+        clusters,
+    }
 }
 
 /// A box's drawn width, estimated from its name.
@@ -178,15 +205,18 @@ pub(crate) fn digest_of(message: &MapMessage) -> String {
 
 /// The scene the layout's positions give the map.
 pub(crate) fn scene_of(map: &AgentMap, boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Scene {
+    let scene_boxes = boxes_in(boxes, layout);
     let dots = dots_in(map, boxes, layout);
     let mut lines = solid_lines(map, &dots, layout);
-    let (talk_lines, badges) = talk_links(map, layout);
+    let (talk_lines, badges) = talk_links(map, layout, &scene_boxes);
     lines.extend(talk_lines);
+    let groups = groups_in(&scene_boxes, &dots, boxes);
     Scene {
-        boxes: boxes_in(boxes, layout),
+        boxes: scene_boxes,
         dots,
         lines,
         badges,
+        groups,
     }
 }
 
@@ -301,6 +331,63 @@ fn add_talks(
     }
 }
 
+fn members_by_group(boxes: &[AgentBox]) -> Vec<Vec<&AgentBox>> {
+    let mut ids: Vec<&TabGroupId> = Vec::new();
+    let mut members: Vec<Vec<&AgentBox>> = Vec::new();
+    for one in boxes {
+        let Some(group) = &one.group else {
+            continue;
+        };
+        let known = ids.iter().position(|id| **id == group.id);
+        match known {
+            Some(index) => members[index].push(one),
+            None => {
+                ids.push(&group.id);
+                members.push(vec![one]);
+            }
+        }
+    }
+    members.retain(|group| group.len() >= 2);
+    members
+}
+
+fn add_group_springs(members: &[Vec<&AgentBox>], springs: &mut Vec<Spring<BodyKey>>) {
+    for group in members {
+        for (index, first) in group.iter().enumerate() {
+            for second in &group[index + 1..] {
+                let halves = box_width(&first.name) / 2.0 + box_width(&second.name) / 2.0;
+                springs.push(Spring {
+                    from: BodyKey::Agent(first.terminal.clone()),
+                    to: BodyKey::Agent(second.terminal.clone()),
+                    length: GROUP_GAP + halves,
+                    strength: GROUP_STRENGTH,
+                });
+            }
+        }
+    }
+}
+
+fn clusters_of(members: &[Vec<&AgentBox>], wanted: &[Wanted<BodyKey>]) -> Vec<Cluster<BodyKey>> {
+    let mut clusters = Vec::new();
+    for group in members {
+        let mut parts = Vec::new();
+        for one in group {
+            let mut part = vec![BodyKey::Agent(one.terminal.clone())];
+            for body in wanted {
+                let BodyKey::Batch { terminal, .. } = &body.key else {
+                    continue;
+                };
+                if *terminal == one.terminal {
+                    part.push(body.key.clone());
+                }
+            }
+            parts.push(part);
+        }
+        clusters.push(Cluster { parts });
+    }
+    clusters
+}
+
 fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
     let mut found = Vec::new();
     for (key, body) in layout.bodies() {
@@ -309,6 +396,10 @@ fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
                 let Some(one) = boxes.iter().find(|one| one.terminal == *terminal) else {
                     continue;
                 };
+                let mut group = None;
+                if let Some(own) = &one.group {
+                    group = Some(own.name.clone());
+                }
                 found.push(SceneBox {
                     key: BoxKey::Agent(terminal.clone()),
                     x: body.x,
@@ -316,6 +407,7 @@ fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
                     name: one.name.clone(),
                     state: Some(one.state),
                     width: box_width(&one.name),
+                    group,
                 });
             }
             BodyKey::Outside(label) => found.push(SceneBox {
@@ -325,6 +417,7 @@ fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
                 name: label.clone(),
                 state: None,
                 width: box_width(label),
+                group: None,
             }),
             BodyKey::Batch { .. } => {}
         }
@@ -416,11 +509,56 @@ fn solid_lines(map: &AgentMap, dots: &[SceneDot], layout: &Layout<BodyKey>) -> V
     lines
 }
 
-fn talk_links(map: &AgentMap, layout: &Layout<BodyKey>) -> (Vec<SceneLine>, Vec<SceneBadge>) {
+fn box_half(scene_boxes: &[SceneBox], key: &BoxKey) -> (f32, f32) {
+    let found = scene_boxes.iter().find(|one| one.key == *key);
+    match found {
+        Some(one) => (one.width / 2.0, BOX_HEIGHT / 2.0),
+        None => (0.0, 0.0),
+    }
+}
+
+fn exit_point(centre: Point, half: (f32, f32), toward: Point) -> Point {
+    let dx = toward.0 - centre.0;
+    let dy = toward.1 - centre.1;
+    let mut reach = f32::INFINITY;
+    if dx != 0.0 {
+        reach = reach.min(half.0 / dx.abs());
+    }
+    if dy != 0.0 {
+        reach = reach.min(half.1 / dy.abs());
+    }
+    if !reach.is_finite() {
+        return centre;
+    }
+    (centre.0 + dx * reach, centre.1 + dy * reach)
+}
+
+fn visible_middle(from: Point, from_half: (f32, f32), to: Point, to_half: (f32, f32)) -> Point {
+    let leaves_from = exit_point(from, from_half, to);
+    let leaves_to = exit_point(to, to_half, from);
+    let inside_from = (leaves_from.0 - from.0).hypot(leaves_from.1 - from.1);
+    let inside_to = (leaves_to.0 - to.0).hypot(leaves_to.1 - to.1);
+    let whole = (to.0 - from.0).hypot(to.1 - from.1);
+    if inside_from + inside_to >= whole {
+        return ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    }
+    (
+        (leaves_from.0 + leaves_to.0) / 2.0,
+        (leaves_from.1 + leaves_to.1) / 2.0,
+    )
+}
+
+fn talk_links(
+    map: &AgentMap,
+    layout: &Layout<BodyKey>,
+    scene_boxes: &[SceneBox],
+) -> (Vec<SceneLine>, Vec<SceneBadge>) {
     let mut lines = Vec::new();
     let mut badges = Vec::new();
     for (index, talk) in map.talks.iter().enumerate() {
         let (own, peer) = talk_ends(talk);
+        let from_half = box_half(scene_boxes, &own);
+        let to_half = box_half(scene_boxes, &peer);
         let own_key = BodyKey::from(own);
         let peer_key = BodyKey::from(peer);
         let Some(from) = layout.position(&own_key) else {
@@ -439,9 +577,10 @@ fn talk_links(map: &AgentMap, layout: &Layout<BodyKey>) -> (Vec<SceneLine>, Vec<
         if let Some(message) = newest {
             digest = digest_of(message);
         }
+        let middle = visible_middle(from, from_half, to, to_half);
         badges.push(SceneBadge {
-            x: (from.0 + to.0) / 2.0,
-            y: (from.1 + to.1) / 2.0,
+            x: middle.0,
+            y: middle.1,
             count: talk.messages.len(),
             digest,
             talk: index,
@@ -464,6 +603,7 @@ mod tests {
             terminal: terminal(name),
             name: name.to_string(),
             state: RowState::Idle,
+            group: None,
         }
     }
 
@@ -499,9 +639,9 @@ mod tests {
     }
 
     fn settled(map: &AgentMap, boxes: &[AgentBox]) -> Scene {
-        let (wanted, springs) = bodies_for(map, boxes);
+        let bodies = bodies_for(map, boxes);
         let mut layout = Layout::new();
-        layout.sync(&wanted, springs);
+        layout.sync(&bodies.wanted, bodies.springs, bodies.clusters);
         layout.settle(2000);
         scene_of(map, boxes, &layout)
     }
@@ -597,7 +737,9 @@ mod tests {
         };
         let boxes = [agent_box("t1"), agent_box("t2")];
 
-        let (wanted, springs) = bodies_for(&map, &boxes);
+        let Bodies {
+            wanted, springs, ..
+        } = bodies_for(&map, &boxes);
         let t9_bodies = wanted.iter().any(|one| match &one.key {
             BodyKey::Agent(id) => *id == terminal("t9"),
             BodyKey::Batch { terminal: id, .. } => *id == terminal("t9"),
@@ -620,7 +762,7 @@ mod tests {
             },
             agent_box("t2"),
         ];
-        let (sized, _) = bodies_for(&map, &named);
+        let sized = bodies_for(&map, &named).wanted;
         let radius_of = |id: &str| {
             let key = BodyKey::Agent(terminal(id));
             let body = sized.iter().find(|one| one.key == key).unwrap();
@@ -682,6 +824,17 @@ mod tests {
             nested_reach > top_reach,
             "nested at {nested_reach}, top-level at {top_reach}"
         );
+    }
+
+    #[test]
+    fn a_pill_sits_in_the_gap_between_the_boxes_and_between_the_centres_when_they_overlap() {
+        let wide = (150.0, BOX_HEIGHT / 2.0);
+        let narrow = (36.0, BOX_HEIGHT / 2.0);
+        let gap = visible_middle((0.0, 0.0), wide, (400.0, 0.0), narrow);
+        assert_eq!(gap, (257.0, 0.0));
+
+        let touching = visible_middle((0.0, 0.0), narrow, (50.0, 0.0), narrow);
+        assert_eq!(touching, (25.0, 0.0));
     }
 
     #[test]

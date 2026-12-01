@@ -2,7 +2,8 @@ use taco_protocol::{
     AgentMap, LookBox, LookDot, LookPlace, LookTalk, LookView, MapLook, TerminalId,
 };
 
-use super::camera::{Camera, DIGEST_ZOOM, LABEL_ZOOM};
+use super::camera::{Camera, LABEL_ZOOM};
+use super::pills::pill_reads;
 use super::scene::{
     BOX_HEIGHT, BoxKey, DOT_SIZE, Scene, SceneBadge, SceneBox, SceneDot, talk_ends,
 };
@@ -42,7 +43,7 @@ pub(crate) fn look_of(
     let talks = scene
         .badges
         .iter()
-        .filter_map(|badge| look_talk(badge, map, viewed));
+        .filter_map(|badge| look_talk(badge, scene, map, viewed));
     MapLook {
         you: you_of(scene, you),
         view: viewed.map(look_view),
@@ -154,6 +155,7 @@ fn look_box(one: &SceneBox, viewed: Option<&Viewed>) -> LookBox {
         name: one.name.clone(),
         outside,
         state: one.state,
+        group: one.group.clone(),
         x: rounded(one.x, TENTHS),
         y: rounded(one.y, TENTHS),
         width: rounded(one.width, TENTHS),
@@ -181,12 +183,17 @@ fn look_dot(dot: &SceneDot, viewed: Option<&Viewed>) -> LookDot {
     }
 }
 
-fn look_talk(badge: &SceneBadge, map: &AgentMap, viewed: Option<&Viewed>) -> Option<LookTalk> {
+fn look_talk(
+    badge: &SceneBadge,
+    scene: &Scene,
+    map: &AgentMap,
+    viewed: Option<&Viewed>,
+) -> Option<LookTalk> {
     let talk = map.talks.get(badge.talk)?;
     let (own, peer) = talk_ends(talk);
     let mut pill = badge.digest.clone();
     if let Some(viewed) = viewed
-        && viewed.camera.zoom < DIGEST_ZOOM
+        && !pill_reads(badge, scene, viewed.camera)
     {
         pill = badge.count.to_string();
     }
@@ -213,6 +220,10 @@ mod tests {
     }
 
     fn scene_box(key: BoxKey, x: f32) -> SceneBox {
+        let mut group = None;
+        if x == 100.0 {
+            group = Some("billing".to_string());
+        }
         SceneBox {
             key,
             x,
@@ -220,6 +231,7 @@ mod tests {
             name: "name".to_string(),
             state: None,
             width: box_width("name"),
+            group,
         }
     }
 
@@ -258,7 +270,7 @@ mod tests {
             dots: vec![scene_dot("a", 60.0), scene_dot("b", 70.0)],
             badges: vec![SceneBadge {
                 x: 50.0,
-                y: 0.0,
+                y: 120.0,
                 count: 3,
                 digest: "hello there".to_string(),
                 talk: 0,
@@ -281,6 +293,8 @@ mod tests {
         let in_view: Vec<bool> = look.boxes.iter().map(|one| one.in_view).collect();
         assert_eq!(in_view, [true, true, false]);
         assert!(look.boxes[2].outside);
+        let groups: Vec<Option<&str>> = look.boxes.iter().map(|one| one.group.as_deref()).collect();
+        assert_eq!(groups, [None, Some("billing"), None]);
         let dot_ids: Vec<&str> = look.dots.iter().map(|dot| dot.id.as_str()).collect();
         assert_eq!(dot_ids, ["sub:t1/a", "sub:t1/b"]);
         assert_eq!(look.dots[0].agent, "agent:t1");

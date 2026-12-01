@@ -1,5 +1,6 @@
 use taco_protocol::TerminalId;
 
+use super::groups::{GROUP_LABEL_GAP, GROUP_LABEL_HEIGHT, GROUP_PADDING, SceneGroup};
 use super::scene::{BOX_HEIGHT, BoxKey, DOT_SIZE, Scene, SceneBox, SceneDot};
 
 pub(crate) const LABEL_ZOOM: f32 = 1.35;
@@ -39,7 +40,8 @@ impl Camera {
 
     /// The camera that shows every box and dot of the scene, centred.
     pub(crate) fn fitting(scene: &Scene, size: (f32, f32)) -> Camera {
-        let found = bounds_of(scene.boxes.iter(), scene.dots.iter());
+        let mut found = bounds_of(scene.boxes.iter(), scene.dots.iter());
+        include_groups(&mut found, &scene.groups);
         let Some(bounds) = found else {
             return Camera::centred_on((0.0, 0.0), 1.0, size);
         };
@@ -122,24 +124,52 @@ fn bounds_of<'a>(
     });
     let dot_extents = dots.map(|dot| (dot.x, dot.y, DOT_HALF_EXTENT, DOT_HALF_EXTENT));
     for (x, y, half_width, half_height) in box_extents.chain(dot_extents) {
-        match bounds.as_mut() {
-            None => {
-                bounds = Some(Bounds {
-                    left: x - half_width,
-                    top: y - half_height,
-                    right: x + half_width,
-                    bottom: y + half_height,
-                });
-            }
-            Some(known) => {
-                known.left = known.left.min(x - half_width);
-                known.top = known.top.min(y - half_height);
-                known.right = known.right.max(x + half_width);
-                known.bottom = known.bottom.max(y + half_height);
-            }
-        }
+        let reach = Bounds {
+            left: x - half_width,
+            top: y - half_height,
+            right: x + half_width,
+            bottom: y + half_height,
+        };
+        grow(&mut bounds, reach);
     }
     bounds
+}
+
+fn grow(bounds: &mut Option<Bounds>, reach: Bounds) {
+    match bounds.as_mut() {
+        None => *bounds = Some(reach),
+        Some(known) => {
+            known.left = known.left.min(reach.left);
+            known.top = known.top.min(reach.top);
+            known.right = known.right.max(reach.right);
+            known.bottom = known.bottom.max(reach.bottom);
+        }
+    }
+}
+
+fn include_groups(bounds: &mut Option<Bounds>, groups: &[SceneGroup]) {
+    for group in groups {
+        let Some(first) = group.parts.iter().flatten().next() else {
+            continue;
+        };
+        let mut reach = Bounds {
+            left: first.0,
+            top: first.1,
+            right: first.0,
+            bottom: first.1,
+        };
+        for (x, y) in group.parts.iter().flatten() {
+            reach.left = reach.left.min(*x);
+            reach.top = reach.top.min(*y);
+            reach.right = reach.right.max(*x);
+            reach.bottom = reach.bottom.max(*y);
+        }
+        reach.left -= GROUP_PADDING;
+        reach.right += GROUP_PADDING;
+        reach.bottom += GROUP_PADDING;
+        reach.top -= GROUP_PADDING + GROUP_LABEL_GAP + GROUP_LABEL_HEIGHT;
+        grow(bounds, reach);
+    }
 }
 
 #[cfg(test)]
@@ -161,6 +191,7 @@ mod tests {
             name: BOX_NAME.to_string(),
             state: None,
             width: box_width(BOX_NAME),
+            group: None,
         }
     }
 
@@ -250,5 +281,29 @@ mod tests {
         let bare = Camera::fitting_cluster(&crowded, &terminal("t2"), size).unwrap();
         assert_eq!(bare.zoom, 1.0);
         assert_eq!(bare.to_screen((500.0, 300.0)), (160.0, 95.0));
+
+        let region = SceneGroup {
+            id: taco_protocol::TabGroupId("g".to_string()),
+            name: "g".to_string(),
+            place: 0,
+            parts: vec![
+                vec![(-350.0, -15.0), (-250.0, -15.0), (-250.0, 15.0)],
+                vec![(250.0, -15.0), (350.0, -15.0), (350.0, 15.0)],
+            ],
+            centre: (0.0, 0.0),
+            bridges: Vec::new(),
+            label_at: (0.0, -15.0),
+        };
+        let grouped = Scene {
+            boxes: vec![agent_box("t1", -300.0, 0.0), agent_box("t2", 300.0, 0.0)],
+            groups: vec![region],
+            ..Scene::default()
+        };
+        let around = Camera::fitting(&grouped, size);
+        let padded_half = (350.0 + GROUP_PADDING, 15.0 + GROUP_PADDING);
+        let named = GROUP_LABEL_GAP + GROUP_LABEL_HEIGHT;
+        let padded_centre = (0.0, -named / 2.0);
+        let padded = (padded_half.0, padded_half.1 + named / 2.0);
+        assert!(inside(around, padded_centre, padded, size));
     }
 }

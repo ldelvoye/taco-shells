@@ -2,14 +2,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::Context;
-use taco_protocol::{AgentMap, DrawnState, LookPlace, MapSubagent, RowState, TerminalId};
+use taco_protocol::{
+    AgentMap, DrawnState, LookPlace, MapSubagent, Row, RowState, TabGroup, TerminalId,
+};
 use taco_rules::selected_terminal;
 
 use super::WindowView;
 use crate::agent_map::camera::Camera;
 use crate::agent_map::layout::Layout;
 use crate::agent_map::look::Viewed;
-use crate::agent_map::scene::{AgentBox, BodyKey, Scene, bodies_for, scene_of};
+use crate::agent_map::scene::{AgentBox, BodyKey, BoxGroup, Scene, bodies_for, scene_of};
 use crate::agent_map::view::{MapInput, Recorded, cluster_camera, everything_camera};
 use crate::motion::progress;
 use crate::row_name::row_name;
@@ -32,6 +34,7 @@ const UNMEASURED_SCENE: Scene = Scene {
     dots: Vec::new(),
     lines: Vec::new(),
     badges: Vec::new(),
+    groups: Vec::new(),
 };
 
 /// Which drawing of the map a change acts on.
@@ -227,8 +230,9 @@ impl MapState {
     fn take_in(&mut self, map: &AgentMap, boxes: Vec<AgentBox>) -> bool {
         let changed = self.new_map || boxes != self.boxes;
         if changed {
-            let (wanted, springs) = bodies_for(map, &boxes);
-            self.layout.sync(&wanted, springs);
+            let bodies = bodies_for(map, &boxes);
+            self.layout
+                .sync(&bodies.wanted, bodies.springs, bodies.clusters);
             self.boxes = boxes;
             self.new_map = false;
         }
@@ -323,6 +327,7 @@ impl WindowView {
                 terminal: row.terminal.clone(),
                 name,
                 state: state_on_map(agent_row.state, agent_row.has_conversation),
+                group: group_of(row, &arrangement.tab_groups),
             });
         }
         boxes
@@ -573,6 +578,16 @@ fn state_on_map(state: RowState, has_conversation: bool) -> RowState {
     state
 }
 
+fn group_of(row: &Row, tab_groups: &[TabGroup]) -> Option<BoxGroup> {
+    let id = row.tab_group.as_ref()?;
+    let place = tab_groups.iter().position(|group| group.id == *id)?;
+    Some(BoxGroup {
+        id: id.clone(),
+        name: tab_groups[place].name.clone(),
+        place,
+    })
+}
+
 fn narrowed_is_shown(
     narrowed: &(TerminalId, String),
     selected: Option<&TerminalId>,
@@ -733,6 +748,7 @@ mod tests {
             terminal: terminal("t1"),
             name: "t1".to_string(),
             state: RowState::Idle,
+            group: None,
         }];
         let mut state = MapState::new();
         let first = map_with(3);
@@ -769,6 +785,7 @@ mod tests {
             terminal: terminal("t1"),
             name: "t1".to_string(),
             state: RowState::Idle,
+            group: None,
         }];
         let mut state = MapState::new();
         let arrived = map_with(3);
