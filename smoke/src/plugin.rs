@@ -7,13 +7,25 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use taco_identity::{DEVELOPMENT, Identity, PLUGIN_PROGRAM, PROGRAMS_PATH, STABLE};
-use taco_protocol::APP_VARIABLE;
+use taco_protocol::{APP_VARIABLE, PORT_FILE_NAME, PORT_FILE_VARIABLE};
+use taco_smoke::driver::Driver;
 
-const ACTIVITY_TOOLS: [&str; 3] = ["note", "now", "share"];
+use crate::Smoke;
+
+const PLUGIN_TOOLS: [&str; 4] = ["map", "note", "now", "share"];
 const INITIALIZE_ID: u64 = 1;
 const TOOLS_LIST_ID: u64 = 2;
+const MAP_CALL_ID: u64 = 3;
+// Smoke's settings leave Agent Activity off, and only the app says this.
+const ACTIVITY_OFF_ANSWER: &str = "Agent Activity is turned off";
 const ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 const EXIT_POLL: Duration = Duration::from_millis(5);
+
+/// The variables one run of the plugin program is given; it gets no others.
+struct Given<'a> {
+    app: Option<&'a str>,
+    port_file: Option<&'a Path>,
+}
 
 pub fn is_built_for_the_dev_channel(bundle: &Path) -> Result<(), String> {
     is_built_for(bundle, &DEVELOPMENT, &STABLE)
@@ -23,7 +35,30 @@ pub fn is_built_for_the_stable_channel(bundle: &Path) -> Result<(), String> {
     is_built_for(bundle, &STABLE, &DEVELOPMENT)
 }
 
-// Lists the three tools for its own app's name and none for the other's, and approves its own tool.
+pub fn a_map_ask_reaches_the_app(smoke: &Smoke, _: &mut Driver) -> Result<(), String> {
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": MAP_CALL_ID,
+        "method": "tools/call",
+        "params": {"name": "map", "arguments": {"action": "look"}},
+    });
+    let input = format!("{call}\n");
+    let port_file = smoke.config.join(PORT_FILE_NAME);
+    let given = Given {
+        app: Some(DEVELOPMENT.agent_app_name),
+        port_file: Some(&port_file),
+    };
+    let output = run(&smoke.app, "mcp", &given, &input)?;
+    let replies = replies_in(&output)?;
+    let reply = reply_with_id(&replies, MAP_CALL_ID)?;
+    let answer = reply["result"]["content"][0]["text"].as_str();
+    match answer {
+        Some(text) if text.starts_with(ACTIVITY_OFF_ANSWER) => Ok(()),
+        _ => Err(format!("the map tool answered {reply}")),
+    }
+}
+
+// Lists the four tools for its own app's name and none for the other's, and approves its own tool.
 fn is_built_for(bundle: &Path, own: &Identity, other: &Identity) -> Result<(), String> {
     let own_name = own.agent_app_name;
     let replies = mcp_replies(bundle, Some(own_name))?;
@@ -33,7 +68,7 @@ fn is_built_for(bundle: &Path, own: &Identity, other: &Identity) -> Result<(), S
         return Err(format!("initialize answered {initialize}"));
     }
     let names = tool_names(&replies)?;
-    let mut expected: Vec<String> = ACTIVITY_TOOLS.map(String::from).to_vec();
+    let mut expected: Vec<String> = PLUGIN_TOOLS.map(String::from).to_vec();
     expected.sort();
     if names != expected {
         return Err(format!(
@@ -75,7 +110,15 @@ fn mcp_replies(bundle: &Path, app: Option<&str>) -> Result<Vec<Value>, String> {
     let tools_list = json!({"jsonrpc": "2.0", "id": TOOLS_LIST_ID, "method": "tools/list"});
     let input = format!("{initialize}\n{initialized}\n{tools_list}\n");
 
-    let output = run(bundle, "mcp", app, &input)?;
+    let given = Given {
+        app,
+        port_file: None,
+    };
+    let output = run(bundle, "mcp", &given, &input)?;
+    replies_in(&output)
+}
+
+fn replies_in(output: &str) -> Result<Vec<Value>, String> {
     let mut replies = Vec::new();
     for line in output.lines() {
         let reply = serde_json::from_str::<Value>(line)
@@ -111,7 +154,11 @@ fn tool_names(replies: &[Value]) -> Result<Vec<String>, String> {
 }
 
 fn hook_answer(bundle: &Path, input: &Value) -> Result<String, String> {
-    run(bundle, "allow", None, &input.to_string())
+    let given = Given {
+        app: None,
+        port_file: None,
+    };
+    run(bundle, "allow", &given, &input.to_string())
 }
 
 fn decision_in(answer: &str) -> Result<String, String> {
@@ -124,15 +171,18 @@ fn decision_in(answer: &str) -> Result<String, String> {
     }
 }
 
-fn run(bundle: &Path, mode: &str, app: Option<&str>, input: &str) -> Result<String, String> {
+fn run(bundle: &Path, mode: &str, given: &Given, input: &str) -> Result<String, String> {
     let programs = bundle.join(PROGRAMS_PATH);
     let program = programs.join(PLUGIN_PROGRAM);
     let mut command = Command::new(&program);
     command.arg(mode);
     // Smoke runs inside agents' sessions, whose Claude Code variables would otherwise change the answer.
     command.env_clear();
-    if let Some(app) = app {
+    if let Some(app) = given.app {
         command.env(APP_VARIABLE, app);
+    }
+    if let Some(port_file) = given.port_file {
+        command.env(PORT_FILE_VARIABLE, port_file);
     }
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());

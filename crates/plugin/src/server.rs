@@ -2,8 +2,10 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
-use taco_agents::{ACTIVITY_TOOLS, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL};
+use taco_agents::{ACTIVITY_TOOLS, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL};
+use taco_protocol::{MapAnswer, MapAsk};
 
+use crate::map_tool::map_result;
 use crate::tools::tools;
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -22,6 +24,7 @@ pub fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
     serving: bool,
+    ask_map: &dyn Fn(MapAsk) -> Option<MapAnswer>,
 ) -> std::io::Result<()> {
     let mut line = Vec::new();
     loop {
@@ -31,7 +34,7 @@ pub fn serve(
             break;
         }
 
-        let reply = reply_to_bytes(&line, serving);
+        let reply = reply_to_bytes(&line, serving, ask_map);
         if let Some(reply) = reply {
             writeln!(output, "{reply}")?;
             output.flush()?;
@@ -48,7 +51,11 @@ fn parse_error_reply() -> Value {
     error_reply(Value::Null, failure)
 }
 
-fn reply_to_bytes(line: &[u8], serving: bool) -> Option<Value> {
+fn reply_to_bytes(
+    line: &[u8],
+    serving: bool,
+    ask_map: &dyn Fn(MapAsk) -> Option<MapAnswer>,
+) -> Option<Value> {
     let decoded = std::str::from_utf8(line);
     let text = match decoded {
         Ok(text) => text,
@@ -57,10 +64,14 @@ fn reply_to_bytes(line: &[u8], serving: bool) -> Option<Value> {
     if text.trim().is_empty() {
         return None;
     }
-    reply_to(text, serving)
+    reply_to(text, serving, ask_map)
 }
 
-fn reply_to(line: &str, serving: bool) -> Option<Value> {
+fn reply_to(
+    line: &str,
+    serving: bool,
+    ask_map: &dyn Fn(MapAsk) -> Option<MapAnswer>,
+) -> Option<Value> {
     let parsed = serde_json::from_str::<Value>(line);
     let message = match parsed {
         Ok(message) => message,
@@ -81,7 +92,7 @@ fn reply_to(line: &str, serving: bool) -> Option<Value> {
         None => Value::Null,
     };
 
-    let outcome = answer(method, &params, serving);
+    let outcome = answer(method, &params, serving, ask_map);
     match outcome {
         Ok(result) => Some(json!({"jsonrpc": "2.0", "id": id, "result": result})),
         Err(failure) => Some(error_reply(id, failure)),
@@ -93,11 +104,16 @@ fn error_reply(id: Value, failure: Failure) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": error})
 }
 
-fn answer(method: &str, params: &Value, serving: bool) -> Result<Value, Failure> {
+fn answer(
+    method: &str,
+    params: &Value,
+    serving: bool,
+    ask_map: &dyn Fn(MapAsk) -> Option<MapAnswer>,
+) -> Result<Value, Failure> {
     match method {
         "initialize" => Ok(initialize_result(params)),
         "tools/list" => Ok(tools_list_result(serving)),
-        "tools/call" => call_result(params, serving),
+        "tools/call" => call_result(params, serving, ask_map),
         "ping" => Ok(json!({})),
         _ => Err(Failure {
             code: UNKNOWN_METHOD,
@@ -189,7 +205,11 @@ fn argument_problem(name: &str, arguments: Option<&Value>) -> Option<String> {
     }
 }
 
-fn call_result(params: &Value, serving: bool) -> Result<Value, Failure> {
+fn call_result(
+    params: &Value,
+    serving: bool,
+    ask_map: &dyn Fn(MapAsk) -> Option<MapAnswer>,
+) -> Result<Value, Failure> {
     let requested_value = params.get("name");
     let requested = requested_value.and_then(Value::as_str);
     let Some(name) = requested else {
@@ -199,12 +219,18 @@ fn call_result(params: &Value, serving: bool) -> Result<Value, Failure> {
         });
     };
 
-    let is_known = ACTIVITY_TOOLS.contains(&name);
+    let is_activity_tool = ACTIVITY_TOOLS.contains(&name);
+    let is_map = name == MAP_TOOL;
+    let is_known = is_activity_tool || is_map;
     if !(serving && is_known) {
         return Err(Failure {
             code: INVALID_PARAMS,
             message: format!("unknown tool {name}"),
         });
+    }
+
+    if is_map {
+        return Ok(map_result(params.get("arguments"), ask_map));
     }
 
     let problem = argument_problem(name, params.get("arguments"));
@@ -221,6 +247,13 @@ fn call_result(params: &Value, serving: bool) -> Result<Value, Failure> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
+    use taco_protocol::{MapHover, MapLook};
+
+    use crate::map_tool::{NO_ANSWER, USAGE};
+
     use super::*;
 
     const INPUT: &[u8] = concat!(
@@ -245,8 +278,16 @@ mod tests {
     .as_bytes();
 
     fn run(input: &[u8], serving: bool) -> Vec<Value> {
+        run_asking(input, serving, &|_| None)
+    }
+
+    fn run_asking(
+        input: &[u8],
+        serving: bool,
+        ask_map: &dyn Fn(MapAsk) -> Option<MapAnswer>,
+    ) -> Vec<Value> {
         let mut output = Vec::new();
-        serve(input, &mut output, serving).unwrap();
+        serve(input, &mut output, serving, ask_map).unwrap();
         let text = String::from_utf8(output).unwrap();
         let mut replies = Vec::new();
         for line in text.lines() {
@@ -271,12 +312,81 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             names.push(name);
         }
-        assert_eq!(names, ACTIVITY_TOOLS);
+        let mut expected: Vec<&str> = ACTIVITY_TOOLS.to_vec();
+        expected.push(MAP_TOOL);
+        assert_eq!(names, expected);
         assert_eq!(replies[3]["result"]["content"][0]["text"], "Noted.");
         assert_eq!(replies[4]["error"]["code"], -32602);
         assert_eq!(replies[5]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(replies[6]["id"], 7);
         assert_eq!(replies[6]["result"]["isError"], true);
+    }
+
+    fn map_call(id: u32, arguments: &str) -> String {
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"map","arguments":{arguments}}}}}"#
+        );
+        format!("{line}\n")
+    }
+
+    #[test]
+    fn a_map_call_asks_the_app_and_says_what_came_back() {
+        let look = MapLook {
+            you: Some(String::from("agent:1")),
+            view: None,
+            settled: true,
+            boxes: Vec::new(),
+            dots: Vec::new(),
+            talks: Vec::new(),
+        };
+        let hover = MapHover {
+            tip: vec![String::from("code-a"), String::from("2 subagents")],
+            subagent: None,
+            talk: None,
+        };
+        let asked = Cell::new(0);
+        let answers = RefCell::new(VecDeque::from([
+            Some(MapAnswer::Look(look.clone())),
+            Some(MapAnswer::Hover(hover.clone())),
+            Some(MapAnswer::Refused(String::from("why"))),
+            None,
+        ]));
+        let ask_map = |_: MapAsk| {
+            asked.set(asked.get() + 1);
+            answers.borrow_mut().pop_front().unwrap()
+        };
+        let mut input = String::new();
+        input.push_str(&map_call(1, r#"{"action":"look"}"#));
+        input.push_str(&map_call(2, r#"{"action":"hover","target":"agent:1"}"#));
+        input.push_str(&map_call(3, r#"{"action":"fit"}"#));
+        input.push_str(&map_call(4, r#"{"action":"fit"}"#));
+        input.push_str(&map_call(5, r#"{"action":"zoom"}"#));
+        input.push_str(&map_call(6, "{}"));
+
+        let replies = run_asking(input.as_bytes(), true, &ask_map);
+
+        let shown = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<MapLook>(shown).unwrap(), look);
+        assert_eq!(replies[0]["result"]["isError"], Value::Null);
+        let hovered = replies[1]["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<MapHover>(hovered).unwrap(), hover);
+        assert_eq!(replies[2]["result"]["isError"], true);
+        assert_eq!(replies[2]["result"]["content"][0]["text"], "why");
+        assert_eq!(replies[3]["result"]["isError"], true);
+        assert_eq!(replies[3]["result"]["content"][0]["text"], NO_ANSWER);
+        for unusable in [&replies[4], &replies[5]] {
+            assert_eq!(unusable["result"]["isError"], true);
+            assert_eq!(unusable["result"]["content"][0]["text"], USAGE);
+        }
+        assert_eq!(asked.get(), 4);
+
+        let refused = run_asking(
+            map_call(7, r#"{"action":"look"}"#).as_bytes(),
+            false,
+            &ask_map,
+        );
+        assert_eq!(refused[0]["error"]["code"], -32602);
+        assert_eq!(asked.get(), 4);
     }
 
     #[test]

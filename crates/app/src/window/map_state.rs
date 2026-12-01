@@ -2,12 +2,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::Context;
-use taco_protocol::{AgentMap, DrawnState, MapSubagent, TerminalId};
+use taco_protocol::{AgentMap, DrawnState, LookPlace, MapSubagent, TerminalId};
 use taco_rules::selected_terminal;
 
 use super::WindowView;
 use crate::agent_map::camera::Camera;
 use crate::agent_map::layout::Layout;
+use crate::agent_map::look::Viewed;
 use crate::agent_map::scene::{AgentBox, BodyKey, Scene, bodies_for, scene_of};
 use crate::agent_map::view::{MapInput, Recorded, cluster_camera, everything_camera};
 use crate::motion::progress;
@@ -211,13 +212,7 @@ impl MapState {
         let full_drawn = self.full.note_drawn();
         let drawn = pinned_drawn || full_drawn;
 
-        let changed = self.new_map || boxes != self.boxes;
-        if changed {
-            let (wanted, springs) = bodies_for(map, &boxes);
-            self.layout.sync(&wanted, springs);
-            self.boxes = boxes;
-            self.new_map = false;
-        }
+        let changed = self.take_in(map, boxes);
         let moved = self.step_layout(drawn, reduce_motion);
         if !self.opened_at_rest && self.map_received && self.layout.at_rest() {
             self.opened_at_rest = true;
@@ -227,6 +222,25 @@ impl MapState {
             self.scene = Rc::new(scene);
         }
         moved && !self.layout.at_rest()
+    }
+
+    fn take_in(&mut self, map: &AgentMap, boxes: Vec<AgentBox>) -> bool {
+        let changed = self.new_map || boxes != self.boxes;
+        if changed {
+            let (wanted, springs) = bodies_for(map, &boxes);
+            self.layout.sync(&wanted, springs);
+            self.boxes = boxes;
+            self.new_map = false;
+        }
+        changed
+    }
+
+    /// Puts a map that arrived since the last frame into the scene, without stepping the layout.
+    fn catch_up(&mut self, map: &AgentMap, boxes: Vec<AgentBox>) {
+        if self.take_in(map, boxes) {
+            let scene = scene_of(map, &self.boxes, &self.layout);
+            self.scene = Rc::new(scene);
+        }
     }
 
     fn step_layout(&mut self, drawn: bool, reduce_motion: bool) -> bool {
@@ -488,6 +502,43 @@ impl WindowView {
         cx.notify();
     }
 
+    /// Shows the map through this camera.
+    pub(crate) fn map_show(&mut self, place: MapPlace, camera: Camera, cx: &mut Context<Self>) {
+        self.map.place_mut(place).taken_by_hand(camera);
+        cx.notify();
+    }
+
+    /// Puts what arrived since the last frame into the scene, for an answer given between frames.
+    pub(super) fn catch_up_map(&mut self) {
+        let drawn = self.drawn();
+        let boxes = self.agent_boxes(&drawn);
+        let map = self.activity.map.clone();
+        self.map.catch_up(&map, boxes);
+    }
+
+    pub(super) fn map_scene(&self) -> Rc<Scene> {
+        self.map.scene.clone()
+    }
+
+    pub(super) fn map_at_rest(&self) -> bool {
+        self.map.layout.at_rest()
+    }
+
+    pub(super) fn map_viewed(&self, place: MapPlace) -> Option<Viewed> {
+        let drawing = self.map.place(place);
+        let camera = drawing.camera?;
+        let size = drawing.measured_size()?;
+        let mut looked_at = LookPlace::Pinned;
+        if place == MapPlace::Full {
+            looked_at = LookPlace::Full;
+        }
+        Some(Viewed {
+            place: looked_at,
+            camera,
+            size,
+        })
+    }
+
     /// Records whether the pointer is over a map; the layout holds still while it is.
     pub(crate) fn map_hovered(&mut self, place: MapPlace, hovered: bool, cx: &mut Context<Self>) {
         self.map.place_mut(place).hovered = hovered;
@@ -687,5 +738,26 @@ mod tests {
         assert!(!state.pinned.hovered);
         let released = positions(&state);
         assert_ne!(released, held);
+    }
+
+    #[test]
+    fn a_map_that_arrived_since_the_last_frame_is_in_the_scene_and_still_opens_at_rest() {
+        let boxes = vec![AgentBox {
+            terminal: terminal("t1"),
+            name: "t1".to_string(),
+            state: RowState::Idle,
+        }];
+        let mut state = MapState::new();
+        let arrived = map_with(3);
+        state.note_new_map();
+
+        state.catch_up(&arrived, boxes.clone());
+        assert_eq!(state.scene.boxes.len(), 1);
+        assert_eq!(state.scene.dots.len(), 3);
+        assert!(!state.layout.at_rest());
+
+        state.pinned.recorded.drawn.set(true);
+        state.advance(&arrived, boxes, false);
+        assert!(state.layout.at_rest());
     }
 }

@@ -55,6 +55,7 @@ pub mod routes {
     pub const AGENT_HOOK: &str = "/agent-session/hook";
     pub const CONTEXT: &str = "/agent-session/context";
     pub const STOP: &str = "/agent-session/stop";
+    pub const AGENT_MAP: &str = "/agent-map";
 }
 
 pub const TOKEN_FILE_NAME: &str = "focus-token";

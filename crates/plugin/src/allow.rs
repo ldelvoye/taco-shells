@@ -1,14 +1,30 @@
 use serde_json::{Value, json};
 
-use taco_agents::activity_tool_of;
+use taco_agents::{activity_tool_of, is_map_tool};
 
 const SUBAGENT_REASON: &str =
     "The activity panel is the main agent's; a subagent reports back to it instead.";
+
+fn allow_answer() -> String {
+    let allow = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": "Taco Shells activity tool",
+        }
+    });
+    allow.to_string()
+}
 
 pub fn permission_answer(hook_input: &str) -> Option<String> {
     let parsed = serde_json::from_str::<Value>(hook_input).ok()?;
     let tool_value = parsed.get("tool_name")?;
     let tool_name = tool_value.as_str()?;
+
+    // Open to subagents, unlike the panel's tools: it writes nothing to the panel.
+    if is_map_tool(tool_name) {
+        return Some(allow_answer());
+    }
 
     let is_approved = activity_tool_of(tool_name).is_some();
     if !is_approved {
@@ -28,14 +44,7 @@ pub fn permission_answer(hook_input: &str) -> Option<String> {
         return Some(deny.to_string());
     }
 
-    let allow = json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "permissionDecisionReason": "Taco Shells activity tool",
-        }
-    });
-    Some(allow.to_string())
+    Some(allow_answer())
 }
 
 #[cfg(test)]
@@ -70,7 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_is_denied() {
+    fn a_subagent_is_denied_the_panel_and_allowed_the_map() {
         let own_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__share");
         let from_subagent = json!({"tool_name": own_tool, "agent_id": "a1"}).to_string();
 
@@ -87,6 +96,20 @@ mod tests {
 
         let from_other_tool = json!({"tool_name": "Bash", "agent_id": "a1"}).to_string();
         assert_eq!(permission_answer(&from_other_tool), None);
+
+        let map_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__map");
+        let map_inputs = [
+            json!({"tool_name": map_tool}),
+            json!({"tool_name": map_tool, "agent_id": "a1"}),
+        ];
+        for map_input in map_inputs {
+            let answer = permission_answer(&map_input.to_string()).unwrap();
+            let decision: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(
+                decision["hookSpecificOutput"]["permissionDecision"],
+                "allow"
+            );
+        }
     }
 
     #[test]

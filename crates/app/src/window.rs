@@ -34,6 +34,7 @@ mod activity_state;
 mod arrangement;
 mod keyboard;
 mod layout;
+mod map_answer;
 mod map_state;
 mod pages;
 mod settings_state;
@@ -260,6 +261,7 @@ impl WindowView {
                 self.receive_map(map);
                 cx.notify();
             }
+            WindowOutput::MapAsk(asked) => self.map_asked(asked, cx),
             WindowOutput::Services(output) => self.services_said(output, cx),
         }
     }

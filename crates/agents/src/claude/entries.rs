@@ -16,6 +16,8 @@ pub const NOTE_TOOL: &str = "note";
 pub const NOW_TOOL: &str = "now";
 pub const SHARE_TOOL: &str = "share";
 pub const ACTIVITY_TOOLS: [&str; 3] = [NOTE_TOOL, NOW_TOOL, SHARE_TOOL];
+// The plugin's tool that reads and moves the agent map; it writes nothing to the panel.
+pub const MAP_TOOL: &str = "map";
 pub const SHARE_KINDS: [&str; 5] = ["document", "image", "pull_request", "artifact", "other"];
 // A prompt or a note keeps this many characters, then CUT_MARK.
 pub(super) const MAX_WRITTEN_CHARACTERS: usize = 8_000;
@@ -124,6 +126,13 @@ pub fn activity_tool_of(tool_name: &str) -> Option<&'static str> {
     let mut tools = ACTIVITY_TOOLS.iter();
     let found = tools.find(|name| **name == rest)?;
     Some(*found)
+}
+
+/// Whether a tool name calls this build's map tool.
+pub fn is_map_tool(tool_name: &str) -> bool {
+    let prefix = activity_tool_prefix();
+    let rest = tool_name.strip_prefix(prefix.as_str());
+    rest == Some(MAP_TOOL)
 }
 
 // A call the server refused never gets here: Claude Code sends it as PostToolUseFailure.
