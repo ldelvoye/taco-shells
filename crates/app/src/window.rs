@@ -37,6 +37,7 @@ mod layout;
 mod map_answer;
 mod map_state;
 mod pages;
+mod picture_state;
 mod settings_state;
 mod shortcuts_state;
 
@@ -46,6 +47,7 @@ use keyboard::KeyboardState;
 pub(crate) use map_state::MapPlace;
 use map_state::MapState;
 use pages::PagesState;
+use picture_state::PictureState;
 use settings_state::{SettingsState, settings_fields};
 use shortcuts_state::{ShortcutsState, search_field};
 
@@ -77,6 +79,7 @@ pub struct WindowView {
     port: Rc<dyn WorkspacePort>,
     services: Rc<dyn ServicesPort>,
     activity: ActivityState,
+    picture: PictureState,
     map: MapState,
     ahead: Option<Ahead>,
     /// The number of this window's last focus move.
@@ -212,6 +215,7 @@ impl WindowView {
             port,
             services,
             activity,
+            picture: PictureState::new(),
             map: MapState::new(),
             ahead: None,
             last_move,
@@ -434,6 +438,7 @@ impl Render for WindowView {
         }
         self.sync_flow(&drawn, reduce_motion, cx);
         self.close_opened_elsewhere(&drawn);
+        self.sync_picture(window, cx);
         // Once no drag is under way, there is nothing to mark and no panel on the move.
         if !cx.has_active_drag() {
             self.arrangement.drop_place = None;

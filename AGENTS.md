@@ -100,6 +100,7 @@ The window keeps its view state in `window/`, one file per part, each holding th
 - `shortcuts_state.rs` (`ShortcutsState`): the search, and the shortcut being set.
 - `activity_state.rs` (`ActivityState`): the log, what is unfolded, the thing opened in the middle, and the last agent map the workspace sent.
 - `map_state.rs` (`MapState`): the agent map's layout, a camera for the pinned map and one for the full view, and the subagent the log is narrowed to.
+- `picture_state.rs` (`PictureState`): the opened picture's zoom and place, whether it still follows "Fit width", the room it is drawn in, and an SVG's sharper render for the current zoom. Opening or closing a thing resets it. Where a picture sits is worked out by pure functions in `picture_place.rs`, and its drawing and gestures are in `picture_view.rs`.
 - `pages.rs` (`PagesState`).
 - `keyboard.rs` (`KeyboardState`): the window's focus, and the flags a part sets to ask for the keyboard, which `show_terminals` reads on the next frame.
 - `arrangement.rs` (`ArrangementState`): drags, resizes, the slot and the popup.
@@ -256,6 +257,9 @@ Known and not bugs to chase without reading this first.
 **Window.**
 - A shifted symbol is read back by a US-layout table, so on another layout a chord typed with a symbol may resolve to the wrong binding. US only, by Lucas's ruling.
 - An opened image is capped by its file size (20 MB), not its pixel size, so a huge SVG can hold hundreds of megabytes while shown.
+- An opened SVG is drawn again for its zoom, one render at a time, but never larger than 8192 pixels a side, the most gpui renders an SVG at; past that it is stretched, so a very tall SVG zoomed far in looks blurry. A render of a large SVG takes seconds and about 270 MB at that size. A PNG, JPEG, GIF or WebP is always stretched from its own pixels.
+- A gzipped SVG is not drawn, because it would be unpacked with no limit.
+- A picture's size is read from its header, so a PNG cut short after its header opens and draws blank rather than showing "It could not be drawn."
 - A markdown document opens as plain text.
 - A shared text's tabs become spaces at stops of four columns counted in characters, not display cells, so a tab after wide characters lands a stop early.
 - The activity log builds an element for every loaded line on each redraw, with no windowing, and "Show older" grows what is loaded without bound.

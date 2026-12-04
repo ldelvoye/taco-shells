@@ -209,8 +209,9 @@ impl WindowView {
             }
             None => match &self.activity.opened {
                 Some(opened) => {
-                    let thing =
-                        shared_view(opened, look, cx).track_focus(&self.activity.opened_focus);
+                    let picture = self.picture_shown();
+                    let thing = shared_view(opened, &picture, look, cx)
+                        .track_focus(&self.activity.opened_focus);
                     terminal = terminal.child(thing);
                 }
                 None => terminal = terminal.child(self.terminal_or_placeholder()),
