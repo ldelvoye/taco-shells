@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::geometry::{Point, arc_angles, arc_of, arc_point, convex_hull};
 
+mod lines;
 mod regions;
 mod spokes;
 
@@ -169,6 +170,9 @@ impl<K: Ord + Clone> Layout<K> {
         push_apart_by_charge(&mut bodies, heat);
         pull_to_centre(&mut bodies, heat);
         self.spread_spokes();
+        self.draw_to_the_edge();
+        self.untangle();
+        self.keep_lines_clear();
         self.keep_regions_apart();
 
         let mut bodies: Vec<&mut Body> = self.bodies.values_mut().collect();
@@ -368,7 +372,9 @@ fn push_apart_by_collision(bodies: &mut [&mut Body]) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::geometry::{distance_between, gap_between, nearest_on_segment};
+    use super::super::geometry::{
+        distance_between, gap_between, nearest_on_segment, segment_to_shape, segments_cross,
+    };
     use super::*;
 
     fn wanted(
@@ -654,5 +660,188 @@ mod tests {
             let off = distance_between(on_line, dot);
             assert!(off >= 45.0, "a dot ended {off} from the dashed line");
         }
+    }
+
+    #[test]
+    fn an_agent_that_talks_across_regions_ends_nearer_its_peer_than_its_group_mates() {
+        // Region 0 is "talker" behind "mate", which stands just off its way to "peer".
+        let keys = ["talker", "mate", "peer"];
+        let bodies: Vec<_> = keys
+            .iter()
+            .map(|key| wanted(key, 90.0, -1500.0, None))
+            .collect();
+        let loose = |from: &'static str, to: &'static str, length: f32| Spring {
+            strength: 0.35,
+            ..spring(from, to, length)
+        };
+        let springs = vec![
+            loose("talker", "mate", 160.0),
+            loose("talker", "peer", 280.0),
+        ];
+        let ties = Ties {
+            hubs: vec![
+                hub("talker", 0, 0.0),
+                hub("mate", 0, 0.0),
+                hub("peer", 1, 0.0),
+            ],
+            lines: vec![("talker", "peer")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties);
+        layout.put(&"talker", -200.0, 0.0);
+        layout.put(&"mate", 0.0, -60.0);
+        layout.put(&"peer", 500.0, 0.0);
+        layout.settle(1000);
+
+        let own = distance(&layout, "talker", "peer");
+        let mate = distance(&layout, "mate", "peer");
+        assert!(
+            own < mate,
+            "the talker ended {own} from its peer, its mate {mate}"
+        );
+    }
+
+    #[test]
+    fn two_dashed_lines_that_cross_uncross() {
+        // Region 0 holds "left" (-80, 0) and "right" (80, 0). "up_left" is region 1 and "up_right" region 2, above them.
+        let keys = ["left", "right", "up_left", "up_right"];
+        let bodies: Vec<_> = keys
+            .iter()
+            .map(|key| wanted(key, 90.0, -1500.0, None))
+            .collect();
+        let springs = vec![
+            Spring {
+                strength: 0.35,
+                ..spring("left", "right", 160.0)
+            },
+            Spring {
+                strength: 0.35,
+                ..spring("left", "up_right", 280.0)
+            },
+            Spring {
+                strength: 0.35,
+                ..spring("right", "up_left", 280.0)
+            },
+        ];
+        let ties = Ties {
+            hubs: vec![
+                hub("left", 0, 0.0),
+                hub("right", 0, 0.0),
+                hub("up_left", 1, 0.0),
+                hub("up_right", 2, 0.0),
+            ],
+            lines: vec![("left", "up_right"), ("right", "up_left")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties);
+        layout.put(&"left", -80.0, 0.0);
+        layout.put(&"right", 80.0, 0.0);
+        layout.put(&"up_left", -300.0, -350.0);
+        layout.put(&"up_right", 300.0, -350.0);
+        layout.settle(1000);
+
+        let left = layout.position(&"left").unwrap();
+        let right = layout.position(&"right").unwrap();
+        let up_left = layout.position(&"up_left").unwrap();
+        let up_right = layout.position(&"up_right").unwrap();
+        assert!(
+            !segments_cross(left, up_right, right, up_left),
+            "ended at left {left:?}, right {right:?}, up_left {up_left:?}, up_right {up_right:?}"
+        );
+    }
+
+    #[test]
+    fn a_dashed_line_pushes_off_an_agent_that_sits_on_it() {
+        // "a" (-300, 0) region 0, "b" (300, 0) region 1, "stray" (0, 0) region 2, all padding 0; one line a-b.
+        let keys = ["a", "b", "stray"];
+        let bodies: Vec<_> = keys
+            .iter()
+            .map(|key| wanted(key, 90.0, -1500.0, None))
+            .collect();
+        let springs = vec![Spring {
+            strength: 0.35,
+            ..spring("a", "b", 280.0)
+        }];
+        let ties = Ties {
+            hubs: vec![hub("a", 0, 0.0), hub("b", 1, 0.0), hub("stray", 2, 0.0)],
+            lines: vec![("a", "b")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties.clone());
+        layout.put(&"a", -300.0, 0.0);
+        layout.put(&"b", 300.0, 0.0);
+        layout.put(&"stray", 0.0, 0.0);
+        layout.settle(1000);
+
+        let a = layout.position(&"a").unwrap();
+        let b = layout.position(&"b").unwrap();
+        let shape = layout.shape_of(&[&ties.hubs[2]]).unwrap();
+        let clear = segment_to_shape(a, b, &shape);
+        assert!(
+            clear >= lines::LINE_GAP - 2.0,
+            "the stray ended {clear} from the line"
+        );
+    }
+
+    #[test]
+    fn a_line_inside_one_group_leaves_its_ends_alone_and_clears_a_group_mate_off_it() {
+        // "a" (-250, 0), "mate" (0, 0), "b" (250, 0), all region 0 with padding 30; one line a-b; group springs between each pair.
+        let keys = ["a", "mate", "b"];
+        let bodies: Vec<_> = keys
+            .iter()
+            .map(|key| wanted(key, 90.0, -1500.0, None))
+            .collect();
+        let pairs = [("a", "mate"), ("mate", "b"), ("a", "b")];
+        let mut springs = Vec::new();
+        for (from, to) in pairs {
+            springs.push(Spring {
+                strength: 0.35,
+                ..spring(from, to, 160.0)
+            });
+        }
+        let ties = Ties {
+            hubs: vec![hub("a", 0, 30.0), hub("mate", 0, 30.0), hub("b", 0, 30.0)],
+            lines: vec![("a", "b")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties.clone());
+        layout.put(&"a", -250.0, 0.0);
+        layout.put(&"mate", 0.0, 0.0);
+        layout.put(&"b", 250.0, 0.0);
+        layout.settle(1000);
+
+        let a = layout.position(&"a").unwrap();
+        let b = layout.position(&"b").unwrap();
+        let shape = layout.shape_of(&[&ties.hubs[1]]).unwrap();
+        let clear = segment_to_shape(a, b, &shape);
+        assert!(clear > 0.0, "the mate still sits on the line");
+        for key in keys {
+            let (x, y) = layout.position(&key).unwrap();
+            assert!(x.is_finite() && y.is_finite());
+        }
+    }
+
+    #[test]
+    fn two_talking_agents_that_start_on_one_point_stay_finite() {
+        // "a" and "b" both start at (0, 0), in regions 0 and 1, with one line and one spring between them.
+        let bodies = [
+            wanted("a", 90.0, -1500.0, None),
+            wanted("b", 90.0, -1500.0, None),
+        ];
+        let ties = Ties {
+            hubs: vec![hub("a", 0, 0.0), hub("b", 1, 0.0)],
+            lines: vec![("a", "b")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, vec![spring("a", "b", 280.0)], ties);
+        layout.put(&"a", 0.0, 0.0);
+        layout.put(&"b", 0.0, 0.0);
+        layout.settle(1000);
+
+        let (ax, ay) = layout.position(&"a").unwrap();
+        let (bx, by) = layout.position(&"b").unwrap();
+        assert!(ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite());
+        let apart = distance(&layout, "a", "b");
+        assert!(apart > 100.0, "the two ended {apart} apart");
     }
 }
