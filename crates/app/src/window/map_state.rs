@@ -242,7 +242,7 @@ impl MapState {
         if changed {
             let bodies = bodies_for(map, &boxes);
             self.layout
-                .sync(&bodies.wanted, bodies.springs, bodies.clusters);
+                .sync(&bodies.wanted, bodies.springs, bodies.ties);
             self.boxes = boxes;
             self.new_map = false;
         }

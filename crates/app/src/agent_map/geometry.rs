@@ -115,6 +115,7 @@ pub(crate) fn nearest_on_segment(start: Point, end: Point, from: Point) -> Point
     (start.0 + along.0 * clamped, start.1 + along.1 * clamped)
 }
 
+#[allow(dead_code)]
 pub(crate) fn nearest_on_outline(outline: &[Point], from: Point) -> Point {
     let mut nearest = outline[0];
     let mut least = distance_between(nearest, from);
@@ -186,7 +187,6 @@ pub(crate) fn arc_half_width(arc: &Arc, count: usize) -> f32 {
 }
 
 /// The widest gap any edge of either convex shape can prove, and the unit direction from the first to the second across it; negative when they overlap.
-#[allow(dead_code)]
 pub(crate) fn gap_between(first: &[Point], second: &[Point]) -> (f32, Point) {
     let mut best_gap = f32::NEG_INFINITY;
     let mut best_way = (1.0, 0.0);
