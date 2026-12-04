@@ -6,6 +6,7 @@ mod asking;
 mod board;
 mod history;
 mod log;
+mod lookup;
 mod outbound;
 mod rows;
 mod save;

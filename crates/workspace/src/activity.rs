@@ -2,14 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use taco_agents::{EntryRead, Found, PullRequestSeen};
 use taco_protocol::{
-    ActivityEntry, ActivityEvent, ActivityKind, ActivityRequest, Author, Board, Peer, SharedThing,
-    StartSource, TerminalId,
+    ActivityEntry, ActivityEvent, ActivityKind, ActivityRequest, Author, Board, LineFrom, Peer,
+    SharedTarget, SharedThing, StartSource, TerminalId,
 };
 
 use crate::asking::{context_text, nudge_text};
 use crate::board::{NowLine, Seen, Sharing, TerminalBoard, merged_shared};
 use crate::history::{History, Joined, SessionKey, page_across, placed, shown_entry};
 use crate::log::{Log, PAGE, Page, line_of};
+use crate::lookup::Written;
 use crate::outbound::Outbound;
 use crate::storage::Storage;
 
@@ -27,6 +28,14 @@ pub(crate) struct Activity {
     subagents: BTreeMap<SessionKey, BTreeMap<String, String>>,
     /// The terminal Agent Activity shows; it is sent each entry as it is logged.
     watched: Option<TerminalId>,
+}
+
+/// What a lookup reads of one session.
+pub(crate) struct SessionWriting {
+    pub written: Vec<Written>,
+    pub now: Option<String>,
+    pub cleared: bool,
+    pub cwd: Option<String>,
 }
 
 // A session's board is read from its state file the first time it is needed.
@@ -75,6 +84,41 @@ fn write_log(
 fn write_board(storage: &mut dyn Storage, session: &SessionKey, board: &TerminalBoard) {
     if let Some(text) = board.text() {
         storage.write_state(session, &text);
+    }
+}
+
+fn written_of_entry(entry: &ActivityEntry) -> Option<Written> {
+    let (from, text) = match &entry.kind {
+        ActivityKind::Asked { text } => (LineFrom::Prompt, text),
+        ActivityKind::Note { text, .. } => (LineFrom::Note, text),
+        _ => return None,
+    };
+    let written = Written {
+        at_ms: Some(entry.at_ms),
+        from,
+        text: text.clone(),
+    };
+    Some(written)
+}
+
+fn written_of_thing(thing: &SharedThing) -> Written {
+    let mut parts = vec![thing.title.clone()];
+    match &thing.target {
+        SharedTarget::Link { url } => parts.push(url.clone()),
+        SharedTarget::File { path } => parts.push(path.clone()),
+        SharedTarget::PullRequest { url, number, .. } => {
+            if let Some(url) = url {
+                parts.push(url.clone());
+            }
+            parts.push(format!("#{number}"));
+        }
+        SharedTarget::Text { .. } => {}
+    }
+    let text = parts.join(" ");
+    Written {
+        at_ms: Some(thing.at_ms),
+        from: LineFrom::Shared,
+        text,
     }
 }
 
@@ -251,6 +295,71 @@ impl Activity {
 
     pub(crate) fn restore_history(&mut self, terminal: &TerminalId, history: History) {
         self.histories.insert(terminal.clone(), history);
+    }
+
+    /// Every session with a log or a state file, loaded or not.
+    pub(crate) fn stored_sessions(&self, storage: &dyn Storage) -> Vec<SessionKey> {
+        let mut sessions = BTreeSet::new();
+        let stored = storage.activity_sessions();
+        sessions.extend(stored);
+        let logged = self.logs.keys().cloned();
+        sessions.extend(logged);
+        let boarded = self.boards.keys().cloned();
+        sessions.extend(boarded);
+        sessions.into_iter().collect()
+    }
+
+    /// A session's prompts, notes, current-task line and shared things, from memory when loaded and from storage otherwise.
+    pub(crate) fn writing_of(&self, storage: &dyn Storage, session: &SessionKey) -> SessionWriting {
+        let mut written = Vec::new();
+        match self.logs.get(session) {
+            Some(log) => {
+                let page = log.before(None, log.len());
+                for entry in &page.entries {
+                    if let Some(line) = written_of_entry(entry) {
+                        written.push(line);
+                    }
+                }
+            }
+            None => {
+                let lines = storage.read_log(session);
+                for line in lines {
+                    let parsed: Result<ActivityEntry, _> = serde_json::from_str(&line);
+                    let Ok(entry) = parsed else {
+                        continue;
+                    };
+                    if let Some(found) = written_of_entry(&entry) {
+                        written.push(found);
+                    }
+                }
+            }
+        }
+        let stored_board;
+        let board = match self.boards.get(session) {
+            Some(board) => board,
+            None => {
+                let text = storage.read_state(session);
+                stored_board = TerminalBoard::from_text(text);
+                &stored_board
+            }
+        };
+        let oldest_first = board.shared.iter().rev();
+        for kept in oldest_first {
+            let line = written_of_thing(&kept.thing);
+            written.push(line);
+        }
+        let mut now = None;
+        if let Some(line) = &board.now {
+            now = Some(line.text.clone());
+        }
+        let cleared = board.cleared_ms.is_some();
+        let cwd = board.cwd.clone();
+        SessionWriting {
+            written,
+            now,
+            cleared,
+            cwd,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1,4 +1,4 @@
-use taco_agents::{NOTE_TOOL, activity_tool_prefix};
+use taco_agents::activity_tool_prefix;
 use taco_protocol::{
     ActivityEvent, ActivityKind, ActivityRequest, AgentMap, Author, HarnessId, HookCall, MapPeer,
     SharedTarget, WorkspaceRequest,
@@ -9,25 +9,8 @@ use crate::activity::KEPT_LOG_MS;
 use crate::history::SLOT_SPAN;
 use crate::workspace::SWEEP_EVERY_MS;
 
-const OTHER_SESSION: &str = "223e4567-e89b-12d3-a456-426614174000";
-
 fn tool_used(workspace: &mut Workspace, terminal: &str, payload: serde_json::Value) {
     tool_used_in(workspace, terminal, SESSION, payload);
-}
-
-fn tool_used_in(
-    workspace: &mut Workspace,
-    terminal: &str,
-    session_id: &str,
-    payload: serde_json::Value,
-) -> Vec<Outbound> {
-    let call = HookCall::AgentHook {
-        harness: claude(),
-        session_id: session_id.into(),
-        event: "PostToolUse".into(),
-        payload: payload.to_string(),
-    };
-    hook(workspace, terminal, call, 0)
 }
 
 fn ran(workspace: &mut Workspace, terminal: &str, command: &str) {
@@ -37,12 +20,6 @@ fn ran(workspace: &mut Workspace, terminal: &str, command: &str) {
 
 fn noted(workspace: &mut Workspace, terminal: &str, text: &str) {
     noted_in(workspace, terminal, SESSION, text);
-}
-
-fn noted_in(workspace: &mut Workspace, terminal: &str, session_id: &str, text: &str) {
-    let tool = format!("{}{NOTE_TOOL}", activity_tool_prefix());
-    let payload = serde_json::json!({ "tool_name": tool, "tool_input": { "text": text } });
-    tool_used_in(workspace, terminal, session_id, payload);
 }
 
 /// Each entry of a terminal's log as a short line: "step 3 in 2", "note in 2", "note alone", "asked".

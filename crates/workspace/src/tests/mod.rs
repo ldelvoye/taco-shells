@@ -1,4 +1,4 @@
-use taco_agents::{NOW_TOOL, SHARE_TOOL, activity_tool_prefix};
+use taco_agents::{NOTE_TOOL, NOW_TOOL, SHARE_TOOL, activity_tool_prefix};
 use taco_protocol::{
     ActivityEntry, ActivityEvent, ActivityKind, ActivityRequest, Author, HarnessId, HookCall,
     HookEvent, Peer, RuntimeCommand, RuntimeReport, TerminalId, TerminalStart, WorkspaceRequest,
@@ -10,10 +10,12 @@ use std::sync::{Arc, Mutex};
 use crate::{Options, Outbound, SessionKey, Storage, Workspace};
 
 mod activity;
+mod lookup;
 mod save;
 mod terminals;
 
 const SESSION: &str = "123e4567-e89b-12d3-a456-426614174000";
+const OTHER_SESSION: &str = "223e4567-e89b-12d3-a456-426614174000";
 
 /// A save file in memory, shared with the test so it can read what was written and count the writes.
 #[derive(Clone, Default)]
@@ -315,6 +317,27 @@ fn now_set_in(
         payload: payload.to_string(),
     };
     hook(workspace, terminal, call, 0)
+}
+
+fn tool_used_in(
+    workspace: &mut Workspace,
+    terminal: &str,
+    session_id: &str,
+    payload: serde_json::Value,
+) -> Vec<Outbound> {
+    let call = HookCall::AgentHook {
+        harness: claude(),
+        session_id: session_id.into(),
+        event: "PostToolUse".into(),
+        payload: payload.to_string(),
+    };
+    hook(workspace, terminal, call, 0)
+}
+
+fn noted_in(workspace: &mut Workspace, terminal: &str, session_id: &str, text: &str) {
+    let tool = format!("{}{NOTE_TOOL}", activity_tool_prefix());
+    let payload = serde_json::json!({ "tool_name": tool, "tool_input": { "text": text } });
+    tool_used_in(workspace, terminal, session_id, payload);
 }
 
 fn shared_by_agent(workspace: &mut Workspace, input: serde_json::Value) -> Vec<Outbound> {
