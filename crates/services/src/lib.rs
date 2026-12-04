@@ -34,8 +34,8 @@ pub use config_files::{
 pub use config_store::ConfigStore;
 pub use config_writer::{ConfigChange, ConfigWriter, Refusal};
 pub use hook_listener::{
-    AnswerPart, FOCUS_PORTS, FindQuestion, HookListener, ListenerEvent, MapQuestion, OnDelivered,
-    Question, QuestionKind,
+    AnswerPart, FIND_NOT_ANSWERED, FOCUS_PORTS, FindQuestion, HookListener, ListenerEvent,
+    MapQuestion, OnDelivered, Question, QuestionKind,
 };
 pub use live_sessions::live_sessions;
 pub use plugin_folder::refresh_plugin_folder;

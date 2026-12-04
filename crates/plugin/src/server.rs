@@ -391,6 +391,28 @@ mod tests {
     }
 
     #[test]
+    fn a_find_call_asks_the_app() {
+        let asked = Cell::new(0);
+        let ask_find = |_: FindAsk| {
+            asked.set(asked.get() + 1);
+            Some(FindAnswer::Refused(String::from("off")))
+        };
+        let asks = Asks {
+            map: &|_| None,
+            find: &ask_find,
+        };
+        let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"action":"topics"}}}"#;
+        let input = format!("{call}\n");
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output, true, &asks).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let reply: Value = serde_json::from_str(text.trim()).unwrap();
+
+        assert_eq!(asked.get(), 1);
+        assert_eq!(reply["result"]["content"][0]["text"], "off");
+    }
+
+    #[test]
     fn a_share_needs_something_to_open() {
         let title_only = json!({"kind": "document", "title": "Plan"});
         let with_target = json!({"kind": "document", "title": "Plan", "target": "PLAN.md"});
