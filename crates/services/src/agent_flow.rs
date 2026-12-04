@@ -26,17 +26,25 @@ pub(crate) struct Agent {
     pub(crate) paths: AgentPaths,
 }
 
+pub(crate) fn agent_directory_of(
+    setup: &HarnessSetup,
+    env: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
+) -> PathBuf {
+    let override_value = env(setup.config_directory_variable);
+    match override_value {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => home.join(setup.default_config_directory),
+    }
+}
+
 fn agent_paths_of(
     setup: &HarnessSetup,
     config_directory: &Path,
     env: &dyn Fn(&str) -> Option<String>,
     home: &Path,
 ) -> AgentPaths {
-    let override_value = env(setup.config_directory_variable);
-    let agent_directory = match override_value {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => home.join(setup.default_config_directory),
-    };
+    let agent_directory = agent_directory_of(setup, env, home);
     let settings_path = agent_directory.join(setup.settings_file);
     AgentPaths {
         agent_directory,

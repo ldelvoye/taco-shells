@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use taco_agents::{MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL};
+use taco_agents::{FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL};
 
 fn text_tool(name: &str, description: &str) -> Value {
     let schema = json!({
@@ -66,6 +66,25 @@ fn map_tool() -> Value {
     json!({"name": MAP_TOOL, "description": description, "inputSchema": schema})
 }
 
+fn find_tool() -> Value {
+    let description = "Find which agent sessions in Taco Shells are working on something, from what they have already written, without messaging them. Use it before asking other agents what they are on. search returns the sessions whose own prompts, notes, current-task line, shared things or terminal name contain the text, with the matching lines. topics lists the ticket ids and pull requests the sessions mention, each with its sessions; give text to narrow it, such as \"CTRL-\". Each session has a state: running (reach is who to message with SendMessage, when it is known), stopped (it can be resumed: its session id and folder are given) or cleared (it is done: its lines are the record and nobody is there to ask).";
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["search", "topics"],
+            },
+            "text": {
+                "type": "string",
+                "description": "For search: the text to look for. For topics: only topics containing it.",
+            },
+        },
+        "required": ["action"],
+    });
+    json!({"name": FIND_TOOL, "description": description, "inputSchema": schema})
+}
+
 pub fn tools() -> Vec<Value> {
     let note = text_tool(
         NOTE_TOOL,
@@ -77,5 +96,6 @@ pub fn tools() -> Vec<Value> {
     );
     let share = share_tool();
     let map = map_tool();
-    vec![note, now, share, map]
+    let find = find_tool();
+    vec![note, now, share, map, find]
 }

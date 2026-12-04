@@ -18,6 +18,8 @@ pub const SHARE_TOOL: &str = "share";
 pub const ACTIVITY_TOOLS: [&str; 3] = [NOTE_TOOL, NOW_TOOL, SHARE_TOOL];
 // The plugin's tool that reads and moves the agent map; it writes nothing to the panel.
 pub const MAP_TOOL: &str = "map";
+/// The tool that asks the app which sessions are working on something; it writes nothing to the panel.
+pub const FIND_TOOL: &str = "find";
 pub const SHARE_KINDS: [&str; 5] = ["document", "image", "pull_request", "artifact", "other"];
 // A prompt or a note keeps this many characters, then CUT_MARK.
 pub(super) const MAX_WRITTEN_CHARACTERS: usize = 8_000;
@@ -57,7 +59,7 @@ const NEVER_STEPS: &[&str] = &["SubagentHandback"];
 // The tools that send another session a message; Claude Code has used both names.
 const MESSAGE_TOOLS: &[&str] = &["SendMessage", "CrossSessionMessage"];
 // How a session's address starts, as opposed to a name.
-const SESSION_ADDRESS_PREFIX: &str = "uds:";
+pub(super) const SESSION_ADDRESS_PREFIX: &str = "uds:";
 const SESSION_SOCKET_EXTENSION: &str = ".sock";
 
 const CHANGING_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -138,6 +140,13 @@ pub fn is_map_tool(tool_name: &str) -> bool {
     let prefix = activity_tool_prefix();
     let rest = tool_name.strip_prefix(prefix.as_str());
     rest == Some(MAP_TOOL)
+}
+
+/// Whether a tool name is this app's find tool.
+pub fn is_find_tool(tool_name: &str) -> bool {
+    let prefix = activity_tool_prefix();
+    let rest = tool_name.strip_prefix(prefix.as_str());
+    rest == Some(FIND_TOOL)
 }
 
 // A call the server refused never gets here: Claude Code sends it as PostToolUseFailure.

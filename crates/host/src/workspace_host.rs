@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use taco_protocol::{
-    ActivityRequest, DrawnState, HarnessId, HookEvent, RequestReply, RuntimeCommand, RuntimeReport,
-    TerminalId, WorkspaceRequest,
+    ActivityRequest, DrawnState, FindAnswer, FindAsk, HarnessId, HookEvent, RequestReply,
+    RuntimeCommand, RuntimeReport, TerminalId, WorkspaceRequest,
 };
 use taco_workspace::{Options, Outbound, Workspace};
 use uuid::Uuid;
@@ -19,6 +19,7 @@ use taco_rules::default_panels;
 use crate::ports::{WindowOutput, WindowSender, WorkspacePort};
 
 const WORKSPACE_STOPPED: &str = "Taco Shells hit an internal error and stopped keeping the terminal list: changes to it are no longer shown or saved. The terminals still work. Quit and reopen Taco Shells.";
+pub(crate) const NOT_ANSWERED: &str = "Taco Shells did not answer in time.";
 
 /// What the host sends the runtime: the runtime client in this crate, and a fake in tests.
 pub trait RuntimeCommands: Send + 'static {
@@ -52,6 +53,11 @@ enum Input {
         answer: mpsc::Sender<Option<String>>,
     },
     AskedForNote(SessionRef),
+    Find {
+        you: Option<TerminalId>,
+        ask: FindAsk,
+        answer: mpsc::Sender<FindAnswer>,
+    },
     /// Answered once the save file is written.
     FreezeAndFlush(Sender<()>),
 }
@@ -143,6 +149,13 @@ impl WorkspaceHost {
     /// Records in the log that the agent was asked for a note; called only once the ask has reached it.
     pub(crate) fn asked_for_note(&self, session: SessionRef) {
         self.put(Input::AskedForNote(session));
+    }
+
+    /// The lookup's answer for the agent in terminal `you`, answered after every input sent before it.
+    pub(crate) fn find(&self, you: Option<TerminalId>, ask: FindAsk) -> mpsc::Receiver<FindAnswer> {
+        let (answer, answered) = mpsc::channel();
+        self.put(Input::Find { you, ask, answer });
+        answered
     }
 
     /// `freeze`, then `flush`; blocks the caller until the save file is written, behind every input sent before it. Called once, at quit, before the runtime is stopped.
@@ -268,6 +281,10 @@ fn answer_without_saving(inputs: &Receiver<Input>) {
             Input::SessionContext { answer, .. } | Input::StopNudge { answer, .. } => {
                 let _ = answer.send(None);
             }
+            Input::Find { answer, .. } => {
+                let refused = FindAnswer::Refused(NOT_ANSWERED.to_string());
+                let _ = answer.send(refused);
+            }
             _ => {}
         }
     }
@@ -335,6 +352,11 @@ fn run(
                 &session.session_id,
                 now,
             ),
+            Input::Find { you, ask, answer } => {
+                let found = workspace.find(you.as_ref(), ask);
+                let _ = answer.send(found);
+                Vec::new()
+            }
             Input::FreezeAndFlush(done) => {
                 workspace.freeze();
                 workspace.flush(now);
@@ -354,8 +376,8 @@ mod tests {
 
     use futures::channel::mpsc::unbounded;
     use taco_protocol::{
-        ActivityEvent, ActivityKind, ActivityRequest, HarnessId, HookCall, HookEvent,
-        RuntimeCommand, TerminalId, WorkspaceRequest,
+        ActivityEvent, ActivityKind, ActivityRequest, FindAnswer, FindAsk, HarnessId, HookCall,
+        HookEvent, RuntimeCommand, TerminalId, WorkspaceRequest,
     };
     use taco_workspace::{Options, SessionKey, Storage};
 
@@ -628,6 +650,9 @@ mod tests {
         };
         let nudge = host.stop_nudge(session);
         assert_eq!(nudge.recv_timeout(wait).unwrap(), None);
+        let found = host.find(None, FindAsk::Topics { text: None });
+        let refused = FindAnswer::Refused(super::NOT_ANSWERED.to_string());
+        assert_eq!(found.recv_timeout(wait).unwrap(), refused);
         assert_eq!(saves.load(Ordering::SeqCst), 1);
     }
 }

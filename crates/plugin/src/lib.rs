@@ -2,6 +2,7 @@ mod allow;
 mod ancestors;
 mod ask;
 mod endpoint;
+mod find_tool;
 mod folder;
 mod hook;
 mod http;
@@ -21,5 +22,5 @@ pub use hook::{Request, posts_for, question_for, send_posts, session_start_outpu
 pub use identity::{PLUGIN_NAME, Surroundings, serves};
 pub use panel_text::PANEL_TEXT;
 pub use post::{PostError, post};
-pub use server::serve;
+pub use server::{Asks, serve};
 pub use tools::tools;

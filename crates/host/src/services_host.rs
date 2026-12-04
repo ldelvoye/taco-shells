@@ -1,5 +1,6 @@
 //! The services host: config, agent setup, the hook listener and the updater, wired to the runtime, the workspace and the window.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -8,14 +9,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
+use taco_agents::{LiveSession, harness_of};
 use taco_protocol::{
-    ConfigFile, HarnessId, HookCall, HookEvent, HookMessage, MapAnswer, RuntimeAnswer,
-    RuntimeQuery, TerminalId,
+    ConfigFile, FindAnswer, FoundSession, HarnessId, HookCall, HookEvent, HookMessage, MapAnswer,
+    Reach, RuntimeAnswer, RuntimeQuery, SessionState, TerminalId,
 };
 use taco_services::{
     AgentMenuAction, AgentSetups, AgentSetupsHost, AnswerPart, ConfigChange, ConfigStore,
-    ConfigWriter, HookListener, ListenerEvent, MapQuestion, PluginHeard, Question, QuestionKind,
-    Refusal, UpdateEvent, Updater, UpdaterHost, config_file_path, focus_port_path,
+    ConfigWriter, FindQuestion, HookListener, ListenerEvent, MapQuestion, PluginHeard, Question,
+    QuestionKind, Refusal, UpdateEvent, Updater, UpdaterHost, config_file_path, focus_port_path,
+    live_sessions,
 };
 use taco_settings::{Config, KeymapChange, SettingChange};
 
@@ -23,10 +26,11 @@ use crate::ports::{MapAsked, ServicesOutput, WindowOutput, WindowSender};
 use crate::runtime_client::RuntimeClient;
 use crate::supervised::spawn_supervised;
 use crate::terminal_settings::send_terminal_settings;
-use crate::workspace_host::{SessionRef, WorkspaceHost};
+use crate::workspace_host::{NOT_ANSWERED, SessionRef, WorkspaceHost};
 
 const PORTS_TAKEN: &str = "Every focus port is taken, so agents' hooks cannot reach this app.";
 const ACTIVITY_OFF: &str = "Agent Activity is turned off in Taco Shells, so there is no map.";
+const FIND_OFF: &str = "Agent Activity is turned off in Taco Shells, so there is nothing to find.";
 const ROUTE_NOT_STARTED: &str =
     "Agents' hooks cannot reach the terminals: the thread that routes them did not start.";
 const ROUTE_STOPPED: &str = "Agents' hooks stopped reaching the terminals after an internal error. Quit and reopen Taco Shells.";
@@ -54,6 +58,7 @@ enum Routed {
     Post(HookMessage),
     Question(Question),
     MapAsk(MapQuestion),
+    FindAsk(FindQuestion),
 }
 
 enum ServicesCommand {
@@ -218,7 +223,21 @@ fn start_writer(
     )
 }
 
+fn asker_terminal(
+    resolve: &impl Fn(Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>>,
+    pids: Vec<u32>,
+    wait: Duration,
+) -> Option<TerminalId> {
+    let answered = resolve(pids);
+    let answer = answered.recv_timeout(wait);
+    match answer {
+        Ok(Some(RuntimeAnswer::Terminal(placed))) => placed,
+        _ => None,
+    }
+}
+
 // One message at a time, each waiting for its own answer, so the workspace hears a session's start before its first state.
+#[allow(clippy::too_many_arguments)]
 fn route_hooks(
     messages: Receiver<Routed>,
     waits: Waits,
@@ -226,6 +245,7 @@ fn route_hooks(
     deliver: impl Fn(HookEvent),
     ask: impl Fn(TerminalId, Question),
     show_map: impl Fn(Option<TerminalId>, MapQuestion),
+    find: impl Fn(Option<TerminalId>, FindQuestion),
     activity_on: impl Fn() -> bool,
 ) {
     for routed in messages {
@@ -267,16 +287,90 @@ fn route_hooks(
                 }
                 // The token let the ask in; its terminal only says which box is the asker's own.
                 let pids = question.pids.clone();
-                let answered = resolve(pids);
-                let answer = answered.recv_timeout(waits.place);
-                let mut you = None;
-                if let Ok(Some(RuntimeAnswer::Terminal(placed))) = answer {
-                    you = placed;
-                }
+                let you = asker_terminal(&resolve, pids, waits.place);
                 show_map(you, question);
+            }
+            Routed::FindAsk(question) => {
+                if !activity_on() {
+                    let refused = FindAnswer::Refused(FIND_OFF.to_string());
+                    let _ = question.reply.send(refused);
+                    continue;
+                }
+                let pids = question.pids.clone();
+                let you = asker_terminal(&resolve, pids, waits.place);
+                find(you, question);
             }
         }
     }
+}
+
+fn reach_sessions(
+    sessions: &mut [FoundSession],
+    live: &dyn Fn(&HarnessId) -> Vec<LiveSession>,
+    read: &mut BTreeMap<HarnessId, Vec<LiveSession>>,
+) {
+    for session in sessions {
+        if session.state != SessionState::Running {
+            continue;
+        }
+        if !read.contains_key(&session.harness) {
+            let listed = live(&session.harness);
+            let harness = session.harness.clone();
+            read.insert(harness, listed);
+        }
+        let Some(listed) = read.get(&session.harness) else {
+            continue;
+        };
+        let mut entries = listed.iter();
+        let found = entries.find(|entry| entry.session_id == session.session_id);
+        let Some(entry) = found else {
+            continue;
+        };
+        let reach = Reach {
+            name: entry.name.clone(),
+            address: entry.address.clone(),
+        };
+        session.reach = Some(reach);
+    }
+}
+
+fn with_reach(answer: FindAnswer, live: &dyn Fn(&HarnessId) -> Vec<LiveSession>) -> FindAnswer {
+    let mut read = BTreeMap::new();
+    match answer {
+        FindAnswer::Search(mut found) => {
+            reach_sessions(&mut found.sessions, live, &mut read);
+            FindAnswer::Search(found)
+        }
+        FindAnswer::Topics(mut found) => {
+            for topic in &mut found.topics {
+                reach_sessions(&mut topic.sessions, live, &mut read);
+            }
+            FindAnswer::Topics(found)
+        }
+        FindAnswer::Refused(reason) => FindAnswer::Refused(reason),
+    }
+}
+
+fn live_now(harness: &HarnessId) -> Vec<LiveSession> {
+    let Some(known) = harness_of(&harness.0) else {
+        return Vec::new();
+    };
+    let Some(home) = std::env::home_dir() else {
+        return Vec::new();
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    live_sessions(known, &env, &home)
+}
+
+fn find_work(answered: mpsc::Receiver<FindAnswer>, reply: mpsc::Sender<FindAnswer>) -> Work {
+    Box::new(move || {
+        let waited = answered.recv_timeout(FORWARD_WAIT);
+        let answer = match waited {
+            Ok(found) => with_reach(found, &live_now),
+            Err(_) => FindAnswer::Refused(NOT_ANSWERED.to_string()),
+        };
+        let _ = reply.send(answer);
+    })
 }
 
 fn context_work(answered: mpsc::Receiver<Option<String>>, reply: mpsc::Sender<AnswerPart>) -> Work {
@@ -370,6 +464,7 @@ fn start_hook_route(
         runtime.ask(query)
     };
     let asking = workspace.clone();
+    let finding = workspace.clone();
     let delivering_activity_on = Arc::clone(&activity_on);
     let deliver = move |event: HookEvent| {
         let is_on = delivering_activity_on.load(Ordering::SeqCst);
@@ -393,6 +488,12 @@ fn start_hook_route(
         };
         let _ = map_window.unbounded_send(WindowOutput::MapAsk(asked));
     };
+    let find = move |you, question: FindQuestion| {
+        let answered = finding.find(you, question.ask);
+        let work = find_work(answered, question.reply);
+        let builder = thread::Builder::new().name("hook-answer".into());
+        let _ = builder.spawn(work);
+    };
     let is_on = move || activity_on.load(Ordering::SeqCst);
     let route = move || {
         route_hooks(
@@ -405,6 +506,7 @@ fn start_hook_route(
             deliver,
             ask,
             show_map,
+            find,
             is_on,
         )
     };
@@ -646,6 +748,12 @@ impl ServicesHost {
                     let _ = inbox.send(Routed::MapAsk(question));
                 }
             }
+            ListenerEvent::FindAsk(question) => {
+                let inbox = locked(&routed_inbox);
+                if let Some(inbox) = inbox.as_ref() {
+                    let _ = inbox.send(Routed::FindAsk(question));
+                }
+            }
             ListenerEvent::UpdateCheck => {
                 let _ = checked_commands.send(ServicesCommand::CheckForUpdate);
             }
@@ -745,6 +853,7 @@ impl ServicesHost {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
@@ -754,20 +863,22 @@ mod tests {
 
     use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
     use futures::channel::mpsc::UnboundedReceiver;
+    use taco_agents::LiveSession;
     use taco_protocol::{
-        ConfigFile, HarnessId, HookCall, HookEvent, HookMessage, MapAnswer, MapAsk, RuntimeAnswer,
-        TerminalId,
+        ConfigFile, FindAnswer, FindAsk, FoundSession, FoundSessions, FoundTopic, FoundTopics,
+        HarnessId, HookCall, HookEvent, HookMessage, MapAnswer, MapAsk, Reach, RuntimeAnswer,
+        SessionState, TerminalId,
     };
     use taco_services::{
-        AgentMenuAction, AnswerPart, ConfigStore, ConfigWriter, MapQuestion, Question,
-        QuestionKind, config_file_path,
+        AgentMenuAction, AnswerPart, ConfigStore, ConfigWriter, FindQuestion, MapQuestion,
+        Question, QuestionKind, config_file_path,
     };
     use taco_settings::{Config, ConfigTexts, SettingChange, resolve_config};
 
     use super::{
-        Inner, Routed, SERVICES_PATIENCE, SendSettings, ServicesCommand, ServicesHost, Slot, Waits,
-        Work, config_callback, locked, route_hooks, serve, settled_config, start_writer, stop_work,
-        taken,
+        FIND_OFF, Inner, Routed, SERVICES_PATIENCE, SendSettings, ServicesCommand, ServicesHost,
+        Slot, Waits, Work, config_callback, locked, route_hooks, serve, settled_config,
+        start_writer, stop_work, taken, with_reach,
     };
     use crate::ports::{ServicesOutput, WindowOutput, WindowSender};
 
@@ -909,6 +1020,8 @@ mod tests {
 
     fn no_map(_: Option<TerminalId>, _: MapQuestion) {}
 
+    fn no_find(_: Option<TerminalId>, _: FindQuestion) {}
+
     fn placed_unless_pid_is_12(pids: Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>> {
         let (answer, answered) = mpsc::channel();
         let found = match pids[0] {
@@ -996,6 +1109,7 @@ mod tests {
                 deliver,
                 no_ask,
                 no_map,
+                no_find,
                 || true,
             )
         });
@@ -1048,6 +1162,7 @@ mod tests {
                 |_| {},
                 ask,
                 no_map,
+                no_find,
                 move || activity_on,
             );
 
@@ -1098,6 +1213,7 @@ mod tests {
                 |_| {},
                 no_ask,
                 show_map,
+                no_find,
                 move || activity_on,
             );
 
@@ -1110,6 +1226,151 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_find_ask_reaches_the_workspace_with_the_askers_terminal_and_is_refused_while_agent_activity_is_off()
+     {
+        let cases = [
+            (true, vec![Some(terminal("terminal-11")), None]),
+            (false, Vec::new()),
+        ];
+        for (activity_on, expected_found) in cases {
+            let (inbox, messages) = unbounded();
+            let (first_reply, first_replies) = mpsc::channel();
+            let (second_reply, second_replies) = mpsc::channel();
+            for (pid, reply) in [(11, first_reply), (12, second_reply)] {
+                let ask = FindQuestion {
+                    pids: vec![pid],
+                    ask: FindAsk::Topics { text: None },
+                    reply,
+                    answer_by: Instant::now() + WAIT,
+                };
+                inbox.send(Routed::FindAsk(ask)).unwrap();
+            }
+            drop(inbox);
+
+            let found = Arc::new(Mutex::new(Vec::new()));
+            let found_in_route = Arc::clone(&found);
+            let find = move |you: Option<TerminalId>, _: FindQuestion| {
+                let mut found = found_in_route.lock().unwrap();
+                found.push(you);
+            };
+            route_hooks(
+                messages,
+                SHORT_WAITS,
+                placed_unless_pid_is_12,
+                |_| {},
+                no_ask,
+                no_map,
+                find,
+                move || activity_on,
+            );
+
+            let found = found.lock().unwrap().clone();
+            assert_eq!(found, expected_found, "activity on: {activity_on}");
+            if !activity_on {
+                for replies in [first_replies, second_replies] {
+                    let answer = replies.recv_timeout(WAIT).unwrap();
+                    let refused = FindAnswer::Refused(FIND_OFF.to_string());
+                    assert_eq!(answer, refused);
+                }
+            }
+        }
+    }
+
+    fn found_session(session_id: &str, state: SessionState) -> FoundSession {
+        FoundSession {
+            harness: HarnessId("claude".to_string()),
+            session_id: session_id.to_string(),
+            state,
+            now: None,
+            cwd: None,
+            place: None,
+            reach: None,
+            lines: Vec::new(),
+            more_lines: 0,
+        }
+    }
+
+    fn live_session(session_id: &str, name: &str, address: &str) -> LiveSession {
+        LiveSession {
+            session_id: session_id.to_string(),
+            name: Some(name.to_string()),
+            address: Some(address.to_string()),
+            started_ms: None,
+        }
+    }
+
+    fn sessions_of(answer: &FindAnswer) -> Vec<FoundSession> {
+        match answer {
+            FindAnswer::Search(found) => found.sessions.clone(),
+            FindAnswer::Topics(found) => {
+                let mut sessions = Vec::new();
+                for topic in &found.topics {
+                    let held = topic.sessions.clone();
+                    sessions.extend(held);
+                }
+                sessions
+            }
+            FindAnswer::Refused(_) => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_running_sessions_are_given_who_to_message_and_the_live_list_is_read_once_per_agent() {
+        let address = "uds:/tmp/cc-socks/9.sock";
+        let reach = Reach {
+            name: Some("code-13".to_string()),
+            address: Some(address.to_string()),
+        };
+        let reads = Cell::new(0);
+        let live = |harness: &HarnessId| {
+            assert_eq!(harness.0, "claude");
+            reads.set(reads.get() + 1);
+            vec![
+                live_session("S1", "code-13", address),
+                live_session("S2", "code-14", "uds:/tmp/cc-socks/10.sock"),
+            ]
+        };
+
+        let searched = FindAnswer::Search(FoundSessions {
+            sessions: vec![
+                found_session("S1", SessionState::Running),
+                found_session("S2", SessionState::Stopped),
+                found_session("S3", SessionState::Cleared),
+                found_session("S4", SessionState::Running),
+            ],
+            more: 0,
+        });
+        let reached = with_reach(searched, &live);
+        let sessions = sessions_of(&reached);
+        let reaches: Vec<Option<Reach>> =
+            sessions.into_iter().map(|session| session.reach).collect();
+        assert_eq!(reaches, vec![Some(reach.clone()), None, None, None]);
+        assert_eq!(reads.get(), 1);
+
+        let first = FoundTopic {
+            topic: "CTRL-113".to_string(),
+            sessions: vec![found_session("S1", SessionState::Running)],
+        };
+        let second = FoundTopic {
+            topic: "CTRL-114".to_string(),
+            sessions: vec![
+                found_session("S1", SessionState::Running),
+                found_session("S2", SessionState::Stopped),
+            ],
+        };
+        let topics = FindAnswer::Topics(FoundTopics {
+            topics: vec![first, second],
+            more: 0,
+        });
+        let reached = with_reach(topics, &live);
+        let sessions = sessions_of(&reached);
+        let reaches: Vec<Option<Reach>> =
+            sessions.into_iter().map(|session| session.reach).collect();
+        assert_eq!(reaches, vec![Some(reach.clone()), Some(reach), None]);
+        assert_eq!(reads.get(), 2);
     }
 
     #[test]
@@ -1139,6 +1400,7 @@ mod tests {
             deliver,
             ask,
             no_map,
+            no_find,
             || true,
         );
 

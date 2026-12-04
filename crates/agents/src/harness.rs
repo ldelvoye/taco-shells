@@ -156,6 +156,22 @@ pub struct HookFields {
     pub tool_name: Option<String>,
 }
 
+/// A session the agent itself lists as running, and how to message it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveSession {
+    pub session_id: String,
+    pub name: Option<String>,
+    pub address: Option<String>,
+    pub started_ms: Option<u64>,
+}
+
+/// Where an agent lists its running sessions, one file each, and how a file reads.
+pub struct LiveSessions {
+    /// The folder's name under the agent's config directory.
+    pub folder: &'static str,
+    pub reader: fn(&str) -> Option<LiveSession>,
+}
+
 /// What the app knows about one coding agent.
 pub struct Harness {
     pub(crate) id: &'static str,
@@ -171,6 +187,7 @@ pub struct Harness {
     pub(crate) hook_reader: Option<fn(&str) -> Option<HookFields>>,
     pub(crate) start_source_reader: Option<fn(&str) -> StartSource>,
     pub(crate) setup: Option<&'static HarnessSetup>,
+    pub(crate) live_sessions: Option<&'static LiveSessions>,
 }
 
 impl Harness {
@@ -264,5 +281,10 @@ impl Harness {
     /// The hooks the app can wire; an agent without them has no Agents menu entry and no setup line.
     pub fn setup(&self) -> Option<&'static HarnessSetup> {
         self.setup
+    }
+
+    /// Where the agent lists its running sessions; none for an agent that keeps no such list.
+    pub fn live_sessions(&self) -> Option<&'static LiveSessions> {
+        self.live_sessions
     }
 }

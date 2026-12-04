@@ -6,11 +6,11 @@ pub(crate) const USAGE: &str = "map needs an action: look, zoom (factor), move (
 pub(crate) const NO_ANSWER: &str =
     "Taco Shells did not answer. It may be busy, or not the same version as this plugin.";
 
-fn text_result(text: &str) -> Value {
+pub(crate) fn text_result(text: &str) -> Value {
     json!({"content": [{"type": "text", "text": text}]})
 }
 
-fn error_result(text: &str) -> Value {
+pub(crate) fn error_result(text: &str) -> Value {
     json!({
         "content": [{"type": "text", "text": text}],
         "isError": true,
