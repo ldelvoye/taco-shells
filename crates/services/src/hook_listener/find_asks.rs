@@ -8,7 +8,8 @@ use taco_protocol::{FindAnswer, FindAsk, FindAskBody};
 use super::http::write_response;
 use super::{ListenerEvent, Serving};
 
-const NOT_ANSWERED: &str = "Taco Shells did not answer in time.";
+/// What an agent is told when its ask to find sessions got no answer in time.
+pub const FIND_NOT_ANSWERED: &str = "Taco Shells did not answer in time.";
 
 /// An agent's ask to find sessions, answered by the workspace.
 #[derive(Clone, Debug)]
@@ -64,7 +65,7 @@ pub(super) fn ask_find(
 }
 
 fn not_answered() -> FindAnswer {
-    FindAnswer::Refused(String::from(NOT_ANSWERED))
+    FindAnswer::Refused(String::from(FIND_NOT_ANSWERED))
 }
 
 fn answer_json(answer: &FindAnswer) -> String {

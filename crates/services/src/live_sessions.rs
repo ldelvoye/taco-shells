@@ -21,6 +21,7 @@ fn live_file_text(entry: &DirEntry) -> Option<String> {
         return None;
     }
     let file = File::open(&path).ok()?;
+    // one byte past the cap tells a file that is too large from one that just fits
     let mut limited = file.take(MAX_LIVE_FILE_BYTES + 1);
     let mut text = String::new();
     limited.read_to_string(&mut text).ok()?;
@@ -31,6 +32,8 @@ fn live_file_text(entry: &DirEntry) -> Option<String> {
     Some(text)
 }
 
+// A process that died can leave its file behind, so of two files for one session the later start wins;
+// one with no start time loses to any that has one.
 fn keep_latest(latest: &mut BTreeMap<String, LiveSession>, session: LiveSession) {
     let kept = latest.get(&session.session_id);
     if let Some(kept) = kept

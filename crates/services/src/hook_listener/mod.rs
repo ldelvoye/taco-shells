@@ -21,8 +21,8 @@ use taco_protocol::{HookMessage, deadlines};
 
 use taco_protocol::TOKEN_FILE_NAME;
 
-pub use find_asks::FindQuestion;
 use find_asks::ask_find;
+pub use find_asks::{FIND_NOT_ANSWERED, FindQuestion};
 use http::{body_cap, drain_body, parse_head, read_body, read_head, write_response};
 pub use map_asks::MapQuestion;
 use map_asks::ask_map;

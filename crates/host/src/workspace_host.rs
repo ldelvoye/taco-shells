@@ -11,6 +11,7 @@ use taco_protocol::{
     ActivityRequest, DrawnState, FindAnswer, FindAsk, HarnessId, HookEvent, RequestReply,
     RuntimeCommand, RuntimeReport, TerminalId, WorkspaceRequest,
 };
+use taco_services::FIND_NOT_ANSWERED;
 use taco_workspace::{Options, Outbound, Workspace};
 use uuid::Uuid;
 
@@ -19,7 +20,6 @@ use taco_rules::default_panels;
 use crate::ports::{WindowOutput, WindowSender, WorkspacePort};
 
 const WORKSPACE_STOPPED: &str = "Taco Shells hit an internal error and stopped keeping the terminal list: changes to it are no longer shown or saved. The terminals still work. Quit and reopen Taco Shells.";
-pub(crate) const NOT_ANSWERED: &str = "Taco Shells did not answer in time.";
 
 /// What the host sends the runtime: the runtime client in this crate, and a fake in tests.
 pub trait RuntimeCommands: Send + 'static {
@@ -282,7 +282,7 @@ fn answer_without_saving(inputs: &Receiver<Input>) {
                 let _ = answer.send(None);
             }
             Input::Find { answer, .. } => {
-                let refused = FindAnswer::Refused(NOT_ANSWERED.to_string());
+                let refused = FindAnswer::Refused(FIND_NOT_ANSWERED.to_string());
                 let _ = answer.send(refused);
             }
             _ => {}
@@ -560,6 +560,62 @@ mod tests {
         assert!(asked_logged, "the host records the ask");
     }
 
+    #[test]
+    fn a_find_ask_is_answered_for_the_terminal_that_asked() {
+        let (window, _shown) = unbounded();
+        let options = Options {
+            settings_path: String::new(),
+            keybindings_path: String::new(),
+            new_terminal_id: Box::new(|| TerminalId("t1".into())),
+            storage: Box::new(Nowhere),
+            restore_on_launch: false,
+        };
+        let host = WorkspaceHost::start(options, Commands::default(), window);
+        let terminal = TerminalId("t1".into());
+        let claude = HarnessId("claude".into());
+        let session = "123e4567-e89b-12d3-a456-426614174000".to_string();
+        let app_name = taco_identity::CURRENT.agent_app_name;
+        let note = format!(
+            r#"{{"tool_name":"mcp__plugin_{app_name}_activity__note","tool_input":{{"text":"Found the cause"}}}}"#
+        );
+        let calls = [
+            HookCall::AgentStart {
+                harness: claude.clone(),
+                session_id: session.clone(),
+                cwd: "/work".into(),
+                has_conversation: false,
+            },
+            HookCall::AgentHook {
+                harness: claude,
+                session_id: session,
+                event: "PostToolUse".into(),
+                payload: note,
+            },
+        ];
+        for call in calls {
+            host.hook(HookEvent {
+                terminal: terminal.clone(),
+                pids: Vec::new(),
+                call,
+            });
+        }
+
+        let wait = Duration::from_secs(5);
+        let found_by = |you: Option<TerminalId>| {
+            let search = FindAsk::Search {
+                text: "found the cause".into(),
+            };
+            let answered = host.find(you, search);
+            let answer = answered.recv_timeout(wait).unwrap();
+            match answer {
+                FindAnswer::Search(found) => found.sessions.len(),
+                other => panic!("a search is answered with sessions: {other:?}"),
+            }
+        };
+        assert_eq!(found_by(None), 1, "an agent outside the window finds it");
+        assert_eq!(found_by(Some(terminal)), 0, "the asker's own is left out");
+    }
+
     /// Counts its saves and panics in the first, as a fault anywhere in the workspace would.
     struct BreaksOnSave(Arc<AtomicUsize>);
 
@@ -651,7 +707,7 @@ mod tests {
         let nudge = host.stop_nudge(session);
         assert_eq!(nudge.recv_timeout(wait).unwrap(), None);
         let found = host.find(None, FindAsk::Topics { text: None });
-        let refused = FindAnswer::Refused(super::NOT_ANSWERED.to_string());
+        let refused = FindAnswer::Refused(taco_services::FIND_NOT_ANSWERED.to_string());
         assert_eq!(found.recv_timeout(wait).unwrap(), refused);
         assert_eq!(saves.load(Ordering::SeqCst), 1);
     }

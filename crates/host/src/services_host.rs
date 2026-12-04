@@ -16,9 +16,9 @@ use taco_protocol::{
 };
 use taco_services::{
     AgentMenuAction, AgentSetups, AgentSetupsHost, AnswerPart, ConfigChange, ConfigStore,
-    ConfigWriter, FindQuestion, HookListener, ListenerEvent, MapQuestion, PluginHeard, Question,
-    QuestionKind, Refusal, UpdateEvent, Updater, UpdaterHost, config_file_path, focus_port_path,
-    live_sessions,
+    ConfigWriter, FIND_NOT_ANSWERED, FindQuestion, HookListener, ListenerEvent, MapQuestion,
+    PluginHeard, Question, QuestionKind, Refusal, UpdateEvent, Updater, UpdaterHost,
+    config_file_path, focus_port_path, live_sessions,
 };
 use taco_settings::{Config, KeymapChange, SettingChange};
 
@@ -26,7 +26,7 @@ use crate::ports::{MapAsked, ServicesOutput, WindowOutput, WindowSender};
 use crate::runtime_client::RuntimeClient;
 use crate::supervised::spawn_supervised;
 use crate::terminal_settings::send_terminal_settings;
-use crate::workspace_host::{NOT_ANSWERED, SessionRef, WorkspaceHost};
+use crate::workspace_host::{SessionRef, WorkspaceHost};
 
 const PORTS_TAKEN: &str = "Every focus port is taken, so agents' hooks cannot reach this app.";
 const ACTIVITY_OFF: &str = "Agent Activity is turned off in Taco Shells, so there is no map.";
@@ -304,6 +304,7 @@ fn route_hooks(
     }
 }
 
+// Gives each running session who to message; `read` holds each agent's live list, read once for the whole answer.
 fn reach_sessions(
     sessions: &mut [FoundSession],
     live: &dyn Fn(&HarnessId) -> Vec<LiveSession>,
@@ -313,14 +314,10 @@ fn reach_sessions(
         if session.state != SessionState::Running {
             continue;
         }
-        if !read.contains_key(&session.harness) {
-            let listed = live(&session.harness);
-            let harness = session.harness.clone();
-            read.insert(harness, listed);
-        }
-        let Some(listed) = read.get(&session.harness) else {
-            continue;
-        };
+        let harness = session.harness.clone();
+        let listed = read
+            .entry(harness)
+            .or_insert_with(|| live(&session.harness));
         let mut entries = listed.iter();
         let found = entries.find(|entry| entry.session_id == session.session_id);
         let Some(entry) = found else {
@@ -351,6 +348,7 @@ fn with_reach(answer: FindAnswer, live: &dyn Fn(&HarnessId) -> Vec<LiveSession>)
     }
 }
 
+// The agent's own list of running sessions, read from its config folder at this moment.
 fn live_now(harness: &HarnessId) -> Vec<LiveSession> {
     let Some(known) = harness_of(&harness.0) else {
         return Vec::new();
@@ -367,7 +365,7 @@ fn find_work(answered: mpsc::Receiver<FindAnswer>, reply: mpsc::Sender<FindAnswe
         let waited = answered.recv_timeout(FORWARD_WAIT);
         let answer = match waited {
             Ok(found) => with_reach(found, &live_now),
-            Err(_) => FindAnswer::Refused(NOT_ANSWERED.to_string()),
+            Err(_) => FindAnswer::Refused(FIND_NOT_ANSWERED.to_string()),
         };
         let _ = reply.send(answer);
     })
@@ -1331,6 +1329,7 @@ mod tests {
             vec![
                 live_session("S1", "code-13", address),
                 live_session("S2", "code-14", "uds:/tmp/cc-socks/10.sock"),
+                live_session("S3", "code-15", "uds:/tmp/cc-socks/11.sock"),
             ]
         };
 
