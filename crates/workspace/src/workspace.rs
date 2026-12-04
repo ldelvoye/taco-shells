@@ -26,6 +26,7 @@ use crate::start::{ShellStart, editor_command, fork_start, resume_start};
 use crate::storage::Storage;
 
 const INITIAL_SIZE: TerminalSize = TerminalSize { cols: 80, rows: 24 };
+pub(crate) const SWEEP_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What the workspace is given at launch.
 pub struct Options {
@@ -60,6 +61,8 @@ pub struct Workspace {
     save: SaveScheduler,
     frozen: bool,
     activity: Activity,
+    /// When the logs are next swept; none before the launch's sweep, and for the whole run after a failed restore.
+    sweep_due: Option<u64>,
     agent_map: AgentMaps,
 }
 
@@ -125,6 +128,7 @@ impl Workspace {
             save: SaveScheduler::default(),
             frozen: false,
             activity: Activity::default(),
+            sweep_due: None,
             agent_map: AgentMaps::default(),
         }
     }
@@ -148,28 +152,35 @@ impl Workspace {
         if !restored {
             self.open_fresh(None, &mut out);
         }
-        // a failed restore drops no agent, since its save was kept aside and can be put back
+        // a failed restore drops no agent and deletes no log for the whole run, since its save was kept aside and can be put back
         let rows_are_known = restored || !self.options.restore_on_launch;
         if rows_are_known {
             self.drop_orphan_agents();
+            self.sweep_logs(now_ms);
         }
         self.finish(now_ms, &mut out);
         out.push(Outbound::AgentMap(self.agent_map.shown()));
         out
     }
 
-    /// When `tick` next has something to do: a save to write, or a restored session to forget.
+    /// When `tick` next has something to do: a save to write, a restored session to forget, or the daily sweep.
     pub fn next_deadline(&self) -> Option<u64> {
         let mut expiry = None;
+        let mut sweep = None;
         if !self.frozen {
             expiry = self.sessions.next_expiry();
+            sweep = self.sweep_due;
         }
-        let deadlines = [self.save.due(), expiry];
+        let deadlines = [self.save.due(), expiry, sweep];
         deadlines.into_iter().flatten().min()
     }
 
-    /// Forgets restored sessions whose agent never started again, and writes the save once it is due.
+    /// Forgets restored sessions whose agent never started again, deletes expired logs once a day, and writes the save once it is due.
     pub fn tick(&mut self, now_ms: u64) {
+        let sweep_is_due = self.sweep_due.is_some_and(|due| due <= now_ms);
+        if !self.frozen && sweep_is_due {
+            self.sweep_logs(now_ms);
+        }
         let expiry = self.sessions.next_expiry();
         let expired = expiry.is_some_and(|expiry| expiry <= now_ms);
         if expired && self.sessions.drop_expired(now_ms) {
@@ -797,6 +808,16 @@ impl Workspace {
             &self.panels,
         );
         Some(saved)
+    }
+
+    fn sweep_logs(&mut self, now_ms: u64) {
+        self.sweep_due = Some(now_ms + SWEEP_EVERY_MS);
+        let open = self.open_terminals();
+        let storage = self.options.storage.as_mut();
+        let changed = self.activity.sweep(storage, &open, now_ms);
+        if changed {
+            self.schedule_save(now_ms);
+        }
     }
 
     fn schedule_save(&mut self, now_ms: u64) {

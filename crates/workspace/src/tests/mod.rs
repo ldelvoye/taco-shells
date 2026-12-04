@@ -24,6 +24,7 @@ struct Disk {
     logs: Arc<Mutex<BTreeMap<SessionKey, Vec<String>>>>,
     states: Arc<Mutex<BTreeMap<SessionKey, String>>>,
     terminal_files: Arc<Mutex<Vec<String>>>,
+    written: Arc<Mutex<BTreeMap<SessionKey, u64>>>,
     agent_map: Arc<Mutex<Option<String>>>,
 }
 
@@ -44,6 +45,10 @@ impl Disk {
 
     fn fail(&self, failing: bool) {
         *self.failing.lock().unwrap() = failing;
+    }
+
+    fn set_written(&self, session: &SessionKey, at_ms: u64) {
+        self.written.lock().unwrap().insert(session.clone(), at_ms);
     }
 }
 
@@ -120,6 +125,11 @@ impl Storage for Disk {
             }
         }
         sessions
+    }
+
+    fn activity_written_ms(&self, session: &SessionKey) -> Option<u64> {
+        let written = self.written.lock().unwrap();
+        written.get(session).copied()
     }
 
     fn delete_terminal_activity(&mut self) {

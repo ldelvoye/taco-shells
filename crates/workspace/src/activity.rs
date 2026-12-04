@@ -14,6 +14,8 @@ use crate::outbound::Outbound;
 use crate::storage::Storage;
 
 const UNKNOWN_SUBAGENT: &str = "subagent";
+/// How long a session's log is kept after its last write.
+pub(crate) const KEPT_LOG_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Agent Activity for every terminal: the sessions' logs and boards, each terminal's history and the terminal the panel watches.
 #[derive(Default)]
@@ -193,6 +195,54 @@ impl Activity {
         self.logs.retain(|session, _| held.contains(session));
         self.boards.retain(|session, _| held.contains(session));
         self.subagents.retain(|session, _| held.contains(session));
+    }
+
+    /// Deletes every session written longer ago than `KEPT_LOG_MS` that is not the newest of a terminal in `open`; says whether any history changed.
+    pub(crate) fn sweep(
+        &mut self,
+        storage: &mut dyn Storage,
+        open: &[TerminalId],
+        now_ms: u64,
+    ) -> bool {
+        let mut newest = BTreeSet::new();
+        for terminal in open {
+            let Some(history) = self.histories.get(terminal) else {
+                continue;
+            };
+            if let Some(last) = history.last() {
+                newest.insert(last.session.clone());
+            }
+        }
+        let stored = storage.activity_sessions();
+        let mut deleted = Vec::new();
+        for session in stored {
+            if newest.contains(&session) {
+                continue;
+            }
+            let Some(written) = storage.activity_written_ms(&session) else {
+                continue;
+            };
+            let age = now_ms.saturating_sub(written);
+            if age <= KEPT_LOG_MS {
+                continue;
+            }
+            storage.delete_log(&session);
+            storage.delete_state(&session);
+            deleted.push(session);
+        }
+        let mut changed = false;
+        for session in &deleted {
+            self.logs.remove(session);
+            self.boards.remove(session);
+            self.subagents.remove(session);
+            for history in self.histories.values_mut() {
+                if history.slot_of(session).is_some() {
+                    history.forget(session);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub(crate) fn histories(&self) -> &BTreeMap<TerminalId, History> {

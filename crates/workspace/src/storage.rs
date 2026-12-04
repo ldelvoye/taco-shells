@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use taco_protocol::HarnessId;
 
@@ -46,6 +47,8 @@ pub trait Storage: Send {
     fn delete_state(&mut self, session: &SessionKey);
     /// Every session that has a log or a state file.
     fn activity_sessions(&self) -> Vec<SessionKey>;
+    /// When a session's log or state file was last written, in milliseconds since the epoch; none when it cannot be told.
+    fn activity_written_ms(&self, session: &SessionKey) -> Option<u64>;
     /// Deletes every file directly inside the activity folder, where the one-log-per-terminal layout kept its files and no session's are.
     fn delete_terminal_activity(&mut self);
     /// The agent map file's text, or none when there is none to read.
@@ -154,6 +157,13 @@ fn sessions_in(harness_folder: &Path, harness: &str, sessions: &mut BTreeSet<Ses
             }
         }
     }
+}
+
+fn modified_ms(path: &Path) -> Option<u64> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(since_epoch.as_millis()).ok()
 }
 
 impl FileStorage {
@@ -302,6 +312,13 @@ impl Storage for FileStorage {
         sessions.into_iter().collect()
     }
 
+    fn activity_written_ms(&self, session: &SessionKey) -> Option<u64> {
+        let paths = [self.log_path(session), self.state_path(session)];
+        let existing = paths.into_iter().flatten();
+        let times = existing.filter_map(|path| modified_ms(&path));
+        times.max()
+    }
+
     fn delete_terminal_activity(&mut self) {
         let folder = self.directory.join(ACTIVITY_DIRECTORY);
         let Ok(entries) = fs::read_dir(folder) else {
@@ -330,6 +347,8 @@ impl Storage for FileStorage {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
     const OURS: &str = r#"{"version":2,"rows":[{}]}"#;
@@ -411,6 +430,14 @@ mod tests {
         assert!(storage.append_log(&logged, "three"));
         assert_eq!(storage.read_log(&logged), vec!["two", "three"]);
         assert_eq!(storage.activity_sessions(), vec![logged.clone()]);
+        let written = storage.activity_written_ms(&logged).unwrap();
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let clock_ms = u64::try_from(clock.as_millis()).unwrap();
+        assert!(clock_ms.abs_diff(written) < 60_000);
+        assert_eq!(
+            storage.activity_written_ms(&session("claude", "none")),
+            None
+        );
 
         // a crash can cut the last line short, even inside a character
         let mut torn = fs::read(&file).unwrap();
