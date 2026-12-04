@@ -87,6 +87,16 @@ impl AgentSessions {
         Some(&newest.session)
     }
 
+    /// The session a terminal's agent is running: its newest, once a start has confirmed it.
+    pub fn running_in(&self, terminal: &TerminalId) -> Option<&AgentSession> {
+        let entries = self.by_terminal.get(terminal)?;
+        let newest = entries.last()?;
+        if newest.provisional_since.is_some() {
+            return None;
+        }
+        Some(&newest.session)
+    }
+
     pub fn forget(&mut self, terminal: &TerminalId) {
         if self.frozen {
             return;
