@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::geometry::{Point, arc_angles, arc_of, arc_point, convex_hull};
 
 mod regions;
+mod spokes;
+
+pub(crate) use spokes::{LINE_CLEARANCE, SPOKE_GAP};
 
 // Tuned by eye against the approved mockup, which ran d3-force with these values.
 const HEAT_AT_WAKE: f32 = 0.7;
@@ -14,7 +17,7 @@ const DRAG: f32 = 0.6;
 const CENTRE_PULL_X: f32 = 0.04;
 const CENTRE_PULL_Y: f32 = 0.07;
 const COLLISION_STRENGTH: f32 = 0.7;
-const NEW_BODY_DISTANCE: f32 = 60.0;
+pub(crate) const NEW_BODY_DISTANCE: f32 = 60.0;
 const GOLDEN_ANGLE: f32 = 2.399_963;
 const SMALLEST_DISTANCE: f32 = 1e-3;
 
@@ -39,6 +42,8 @@ pub(crate) struct Wanted<K> {
     pub(crate) charge: f32,
     /// The body a new one starts beside; none starts it near the centre.
     pub(crate) near: Option<K>,
+    /// How far from that body, or from the centre, a new one starts.
+    pub(crate) start: f32,
 }
 
 /// A pull between two bodies toward a resting distance.
@@ -125,8 +130,8 @@ impl<K: Ord + Clone> Layout<K> {
             let (anchor_x, anchor_y) = self.anchor(one.near.as_ref());
             let angle = self.bodies.len() as f32 * GOLDEN_ANGLE;
             let body = Body {
-                x: anchor_x + NEW_BODY_DISTANCE * angle.cos(),
-                y: anchor_y + NEW_BODY_DISTANCE * angle.sin(),
+                x: anchor_x + one.start * angle.cos(),
+                y: anchor_y + one.start * angle.sin(),
                 velocity_x: 0.0,
                 velocity_y: 0.0,
                 radius: one.radius,
@@ -163,6 +168,7 @@ impl<K: Ord + Clone> Layout<K> {
         let mut bodies: Vec<&mut Body> = self.bodies.values_mut().collect();
         push_apart_by_charge(&mut bodies, heat);
         pull_to_centre(&mut bodies, heat);
+        self.spread_spokes();
         self.keep_regions_apart();
 
         let mut bodies: Vec<&mut Body> = self.bodies.values_mut().collect();
@@ -362,7 +368,7 @@ fn push_apart_by_collision(bodies: &mut [&mut Body]) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::geometry::gap_between;
+    use super::super::geometry::{distance_between, gap_between, nearest_on_segment};
     use super::*;
 
     fn wanted(
@@ -376,6 +382,7 @@ mod tests {
             radius,
             charge,
             near,
+            start: NEW_BODY_DISTANCE,
         }
     }
 
@@ -582,5 +589,70 @@ mod tests {
         assert!(layout.at_rest());
         let (x, y) = layout.position(&"a").unwrap();
         assert!(x.is_finite() && y.is_finite());
+    }
+
+    #[test]
+    fn two_dashed_lines_that_start_on_top_of_each_other_part() {
+        let bodies = [
+            wanted("hub", 90.0, -1500.0, None),
+            wanted("near", 90.0, -1500.0, None),
+            wanted("far", 90.0, -1500.0, None),
+        ];
+        let springs = vec![spring("hub", "near", 280.0), spring("hub", "far", 280.0)];
+        let ties = Ties {
+            hubs: vec![hub("hub", 0, 0.0), hub("near", 1, 0.0), hub("far", 2, 0.0)],
+            lines: vec![("hub", "near"), ("hub", "far")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties);
+        layout.put(&"hub", 0.0, 0.0);
+        layout.put(&"near", 200.0, 0.0);
+        layout.put(&"far", 400.0, 0.0);
+        layout.settle(1000);
+
+        let (hx, hy) = layout.position(&"hub").unwrap();
+        let angle_to = |key: &'static str| {
+            let (x, y) = layout.position(&key).unwrap();
+            (y - hy).atan2(x - hx)
+        };
+        let turn = (angle_to("near") - angle_to("far")).abs();
+        let between = turn.min(std::f32::consts::TAU - turn);
+        assert!(between > 1.0, "the lines ended {between} radians apart");
+    }
+
+    #[test]
+    fn an_arc_that_starts_on_a_dashed_line_turns_off_it() {
+        let bodies = [
+            wanted("hub", 90.0, -1500.0, None),
+            wanted("peer", 90.0, -1500.0, None),
+            wanted("batch", 41.0, -380.0, Some("hub")),
+        ];
+        let springs = vec![spring("hub", "peer", 280.0), spring("hub", "batch", 107.0)];
+        let mut with_fan = hub("hub", 0, 0.0);
+        with_fan.fans = vec![Fan {
+            key: "batch",
+            count: 3,
+        }];
+        let ties = Ties {
+            hubs: vec![with_fan, hub("peer", 1, 0.0)],
+            lines: vec![("hub", "peer")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties);
+        layout.put(&"hub", 0.0, 0.0);
+        layout.put(&"peer", 280.0, 0.0);
+        layout.put(&"batch", 107.0, 0.0);
+        layout.settle(1000);
+
+        let hub_at = layout.position(&"hub").unwrap();
+        let peer_at = layout.position(&"peer").unwrap();
+        let batch_at = layout.position(&"batch").unwrap();
+        let arc = arc_of(hub_at, batch_at, 88.0);
+        for angle in arc_angles(&arc, 3) {
+            let dot = arc_point(hub_at, &arc, angle);
+            let on_line = nearest_on_segment(hub_at, peer_at, dot);
+            let off = distance_between(on_line, dot);
+            assert!(off >= 45.0, "a dot ended {off} from the dashed line");
+        }
     }
 }
