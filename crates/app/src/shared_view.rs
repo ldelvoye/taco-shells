@@ -1,30 +1,33 @@
 //! A shared thing opened in the middle, in place of the terminal: what it shows, read off the main thread, and its drawing.
 
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
+    ParentElement, StatefulInteractiveElement, Styled, div, px,
 };
 use taco_protocol::{SharedTarget, SharedThing, TerminalId};
 
 use crate::look::{FONT_FAMILY, Look, SMALL_TEXT_SIZE, TEXT_SIZE, TITLE_BAR_HEIGHT};
 use crate::parts::{back_button, bordered_button};
+use crate::picture_place::Extent;
+use crate::picture_view::{PictureShown, picture_buttons, picture_view};
 use crate::window::WindowView;
 
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const SNIFFED_BYTES: usize = 8 * 1024;
+const GZIP_START: [u8; 2] = [0x1f, 0x8b];
 /// A text past this is cut where it is drawn; laying out a whole megabyte would stall every frame.
 const SHOWN_CHARACTERS: usize = 100_000;
 const TAB_COLUMNS: usize = 4;
 const BODY_FONT: &str = "Menlo";
 const BODY_TEXT_SIZE: f32 = 12.;
-const BODY_PADDING: f32 = 20.;
+pub(crate) const BODY_PADDING: f32 = 20.;
 const HEADER_GAP: f32 = 8.;
 const SCROLL_ID: &str = "shared-view-scroll";
 const BACK_ID: &str = "shared-view-back";
@@ -38,6 +41,7 @@ const TOO_LARGE_TEXT: &str = "Over 1 MB, so it is not shown here.";
 const TOO_LARGE_IMAGE: &str = "Over 20 MB, so it is not drawn here.";
 const NOT_TEXT: &str = "Not text, so it is not shown here.";
 const UNREADABLE: &str = "It could not be read.";
+const NOT_DRAWABLE: &str = "It could not be drawn.";
 
 /// A shared thing shown in the middle, for the terminal whose log it came from.
 pub struct OpenedThing {
@@ -56,7 +60,7 @@ pub enum Content {
         cut: bool,
     },
     /// Drawn from the bytes this app read, never by opening the path again.
-    Image(Arc<Image>),
+    Image(Picture),
     /// Shown only by its path, with a way to find it in the Finder.
     Reveal {
         path: PathBuf,
@@ -66,6 +70,13 @@ pub enum Content {
     Gone(String),
     /// An address that is not opened from here.
     Address(String),
+}
+
+/// A picture as read: its bytes, and its own size in points (one pixel is one point for a picture made of pixels).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub image: Arc<Image>,
+    pub own: Extent,
 }
 
 /// Whether a click opens the thing; a pull request seen with no link has nothing to open.
@@ -137,8 +148,15 @@ pub fn file_content(path: &str) -> Content {
             Ok(bytes) => bytes,
             Err(reason) => return reveal(shown_path, reason),
         };
+        let Some(own) = own_extent(format, &bytes) else {
+            return reveal(shown_path, NOT_DRAWABLE);
+        };
         let image = Image::from_bytes(format, bytes);
-        return Content::Image(Arc::new(image));
+        let picture = Picture {
+            image: Arc::new(image),
+            own,
+        };
+        return Content::Image(picture);
     }
     if metadata.len() > MAX_TEXT_BYTES {
         return reveal(shown_path, TOO_LARGE_TEXT);
@@ -165,6 +183,44 @@ pub fn body_content(body: Option<String>) -> Content {
         Some(text) => text_content(text),
         None => Content::Gone(NO_LONGER_KEPT.to_string()),
     }
+}
+
+fn own_extent(format: ImageFormat, bytes: &[u8]) -> Option<Extent> {
+    let (width, height) = match format {
+        ImageFormat::Svg => svg_size(bytes)?,
+        _ => pixel_size(format, bytes)?,
+    };
+    if width <= 0. || height <= 0. {
+        return None;
+    }
+    Some(Extent { width, height })
+}
+
+fn svg_size(bytes: &[u8]) -> Option<(f32, f32)> {
+    // A gzipped SVG is unpacked with no limit, so a small file could fill the memory.
+    if bytes.starts_with(&GZIP_START) {
+        return None;
+    }
+    let options = usvg::Options::default();
+    let parsed = usvg::Tree::from_data(bytes, &options);
+    let tree = parsed.ok()?;
+    let size = tree.size();
+    Some((size.width(), size.height()))
+}
+
+fn pixel_size(format: ImageFormat, bytes: &[u8]) -> Option<(f32, f32)> {
+    let decoder_format = match format {
+        ImageFormat::Png => image::ImageFormat::Png,
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        ImageFormat::Gif => image::ImageFormat::Gif,
+        ImageFormat::Webp => image::ImageFormat::WebP,
+        _ => return None,
+    };
+    let reader = image::ImageReader::with_format(Cursor::new(bytes), decoder_format);
+    // Only the header is read: a file cut short after it passes here and draws blank.
+    let header = reader.into_dimensions();
+    let (width, height) = header.ok()?;
+    Some((width as f32, height as f32))
 }
 
 fn reveal(path: PathBuf, reason: &str) -> Content {
@@ -213,9 +269,18 @@ fn with_tabs_expanded(text: String) -> String {
     expanded
 }
 
-pub fn shared_view(opened: &OpenedThing, look: &Look, cx: &mut Context<WindowView>) -> Div {
-    let header = header(&opened.thing, look, cx);
-    let body = body(&opened.content, look, cx);
+pub fn shared_view(
+    opened: &OpenedThing,
+    picture: &PictureShown,
+    look: &Look,
+    cx: &mut Context<WindowView>,
+) -> Div {
+    let mut header = header(&opened.thing, look, cx);
+    if matches!(opened.content, Content::Image(_)) {
+        let buttons = picture_buttons(look, cx);
+        header = header.child(buttons);
+    }
+    let body = body(&opened.content, picture, look, cx);
     div()
         .flex()
         .flex_col()
@@ -260,7 +325,12 @@ fn header(thing: &SharedThing, look: &Look, cx: &mut Context<WindowView>) -> Div
         .child(title)
 }
 
-fn body(content: &Content, look: &Look, cx: &mut Context<WindowView>) -> AnyElement {
+fn body(
+    content: &Content,
+    shown: &PictureShown,
+    look: &Look,
+    cx: &mut Context<WindowView>,
+) -> AnyElement {
     let scroll = div()
         .id(SCROLL_ID)
         .flex_1()
@@ -281,17 +351,7 @@ fn body(content: &Content, look: &Look, cx: &mut Context<WindowView>) -> AnyElem
             }
             scroll.child(column).into_any_element()
         }
-        Content::Image(image) => {
-            let picture = img(Arc::clone(image))
-                .size_full()
-                .object_fit(ObjectFit::Contain);
-            div()
-                .flex_1()
-                .min_h_0()
-                .p(px(BODY_PADDING))
-                .child(picture)
-                .into_any_element()
-        }
+        Content::Image(picture) => picture_view(picture, shown, cx),
         Content::Reveal { path, reason } => {
             let place = path_line(&path.to_string_lossy());
             let why = quiet(reason, look);
@@ -424,12 +484,22 @@ mod tests {
             matches!(too_large_picture, Content::Reveal { .. }),
             "{too_large_picture:?}"
         );
+        let logo = image::RgbaImage::new(3, 2);
+        let mut encoded = Cursor::new(Vec::new());
+        logo.write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        fs::write(at("logo.PNG"), encoded.into_inner()).unwrap();
         picture.set_len(MAX_TEXT_BYTES + 1).unwrap();
         let Content::Image(read) = file_content(&at("logo.PNG")) else {
             panic!("logo.PNG did not open as an image");
         };
-        assert_eq!(read.format, ImageFormat::Png);
-        assert_eq!(read.bytes.len() as u64, MAX_TEXT_BYTES + 1);
+        assert_eq!(read.image.format, ImageFormat::Png);
+        assert_eq!(read.image.bytes.len() as u64, MAX_TEXT_BYTES + 1);
+        let in_its_file = Extent {
+            width: 3.,
+            height: 2.,
+        };
+        assert_eq!(read.own, in_its_file);
 
         fs::write(at("private.png"), "secret").unwrap();
         fs::set_permissions(at("private.png"), fs::Permissions::from_mode(0o000)).unwrap();
@@ -460,6 +530,32 @@ mod tests {
         // The test runs in the crate's folder, where this relative path does exist.
         assert!(matches!(file_content("Cargo.toml"), Content::Gone(_)));
 
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_drawn_is_shown_by_its_path() {
+        let folder =
+            std::env::temp_dir().join(format!("taco-shared-picture-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let cases: [(&str, &[u8]); 3] = [
+            ("text.png", b"not a picture"),
+            (
+                "empty.svg",
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#,
+            ),
+            ("gzipped.svg", &[0x1f, 0x8b, 0x08, 0x00]),
+        ];
+        for (name, held) in cases {
+            let path = folder.join(name);
+            fs::write(&path, held).unwrap();
+            let shown = file_content(&path.to_string_lossy());
+            let by_its_path = Content::Reveal {
+                path,
+                reason: NOT_DRAWABLE.to_string(),
+            };
+            assert_eq!(shown, by_its_path, "{name}");
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 }

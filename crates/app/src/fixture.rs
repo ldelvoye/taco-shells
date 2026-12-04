@@ -136,6 +136,7 @@ const ADDRESS: &str = "uds:/tmp/cc-socks/9838.sock";
 const NOW_LINE: &str = "Rebasing #179 onto main, then resolving the conflict in draw.rs.";
 const CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const CHECKOUT_IMAGE: &str = "branding/icons/taco-shells.svg";
+const TALL_IMAGE: &str = "crates/app/assets/fixture/tall-diagram.svg";
 const PLAN_PATH: &str = "/work/taco-shells/PLAN-sigkill.md";
 /// The text of the finding the agent shares, sent when it is opened.
 const FINDING_BODY: &str = "Closing a terminal sends its shell one SIGHUP and nothing after it.
@@ -440,7 +441,12 @@ impl Fixture {
     fn agent_logs(self, inputs: &mut Inputs) {
         let working = agent_log(WORKING_ROW);
         match self {
-            Self::Activity | Self::ActivityNarrow | Self::SetupDone | Self::SetupDoneChanged => {
+            Self::Activity => {
+                full_story(inputs, &working, 0);
+                let tall = checkout_file(TALL_IMAGE);
+                inputs.share(&working, 2, "image", "A tall diagram", &tall);
+            }
+            Self::ActivityNarrow | Self::SetupDone | Self::SetupDoneChanged => {
                 full_story(inputs, &working, 0);
             }
             Self::Paged => full_story(inputs, &working, PAGED_RETRIES),

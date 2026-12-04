@@ -5124,6 +5124,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "libc",
  "serde_json",
  "taco-agents",
@@ -5137,6 +5138,7 @@ dependencies = [
  "taco-terminal-view",
  "taco-workspace",
  "unicode-segmentation",
+ "usvg",
 ]
 
 [[package]]

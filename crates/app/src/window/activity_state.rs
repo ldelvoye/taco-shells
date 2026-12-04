@@ -103,6 +103,7 @@ impl WindowView {
                 Content::Loading
             }
         };
+        self.picture.reset();
         self.activity.opened = Some(OpenedThing {
             terminal,
             thing: thing.clone(),
@@ -147,6 +148,7 @@ impl WindowView {
     pub(crate) fn close_opened(&mut self, cx: &mut Context<Self>) {
         let was_open = self.activity.opened.take().is_some();
         if was_open {
+            self.picture.reset();
             self.keyboard.terminal_wants_keyboard = true;
             cx.notify();
         }
@@ -160,6 +162,7 @@ impl WindowView {
         let selected = selected_terminal(drawn.arrangement.as_ref());
         if selected != Some(&opened.terminal) {
             self.activity.opened = None;
+            self.picture.reset();
             self.keyboard.terminal_wants_keyboard = true;
         }
     }

@@ -44,6 +44,8 @@ futures.workspace = true
 libc.workspace = true
 unicode-segmentation.workspace = true
 chrono.workspace = true
+image.workspace = true
+usvg.workspace = true
 taco-drive = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 taco-workspace = { workspace = true, optional = true }

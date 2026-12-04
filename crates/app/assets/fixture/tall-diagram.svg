@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="2000" viewBox="0 0 900 2000" font-family="Helvetica, Arial, sans-serif" font-size="12.5">
+  <rect x="0.5" y="0.5" width="899" height="1999" fill="none" stroke="#9aa0a6"/>
+  <text x="24" y="40" font-size="20" font-weight="600" fill="#1f2328">A tall picture, top</text>
+  <text x="24" y="64" fill="#57606a">Opened fitted to the width; scroll down to read on.</text>
+  <g fill="#eef1f4" stroke="#9aa0a6">
+    <rect x="60" y="120" width="780" height="140" rx="10"/>
+    <rect x="60" y="440" width="780" height="140" rx="10"/>
+    <rect x="60" y="760" width="780" height="140" rx="10"/>
+    <rect x="60" y="1080" width="780" height="140" rx="10"/>
+    <rect x="60" y="1400" width="780" height="140" rx="10"/>
+    <rect x="60" y="1720" width="780" height="140" rx="10"/>
+  </g>
+  <g stroke="#57606a" stroke-width="1.5">
+    <line x1="450" y1="260" x2="450" y2="440"/>
+    <line x1="450" y1="580" x2="450" y2="760"/>
+    <line x1="450" y1="900" x2="450" y2="1080"/>
+    <line x1="450" y1="1220" x2="450" y2="1400"/>
+    <line x1="450" y1="1540" x2="450" y2="1720"/>
+  </g>
+  <g fill="#1f2328">
+    <text x="84" y="160">1. The agent writes an SVG and shares it as an image.</text>
+    <text x="84" y="480">2. The window reads its bytes once, off the main thread.</text>
+    <text x="84" y="800">3. Its own size comes from width and height, or the viewBox.</text>
+    <text x="84" y="1120">4. It opens as wide as the room, never larger than itself.</text>
+    <text x="84" y="1440">5. A plain scroll moves it; Command or a pinch zooms it.</text>
+    <text x="84" y="1760">6. After a zoom settles, it is drawn again at that zoom.</text>
+  </g>
+  <g fill="#57606a" font-size="11">
+    <text x="84" y="184">Small print at 11 points, to judge sharpness after a zoom.</text>
+    <text x="84" y="504">Small print at 11 points, to judge sharpness after a zoom.</text>
+    <text x="84" y="824">Small print at 11 points, to judge sharpness after a zoom.</text>
+    <text x="84" y="1144">Small print at 11 points, to judge sharpness after a zoom.</text>
+    <text x="84" y="1464">Small print at 11 points, to judge sharpness after a zoom.</text>
+    <text x="84" y="1784">Small print at 11 points, to judge sharpness after a zoom.</text>
+  </g>
+  <text x="24" y="1976" font-size="20" font-weight="600" fill="#1f2328">A tall picture, bottom</text>
+</svg>
