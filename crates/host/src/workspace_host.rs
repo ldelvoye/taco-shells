@@ -406,6 +406,9 @@ mod tests {
         fn activity_sessions(&self) -> Vec<SessionKey> {
             Vec::new()
         }
+        fn activity_written_ms(&self, _session: &SessionKey) -> Option<u64> {
+            None
+        }
         fn delete_terminal_activity(&mut self) {}
     }
 
@@ -571,6 +574,9 @@ mod tests {
         fn delete_state(&mut self, _session: &SessionKey) {}
         fn activity_sessions(&self) -> Vec<SessionKey> {
             Vec::new()
+        }
+        fn activity_written_ms(&self, _session: &SessionKey) -> Option<u64> {
+            None
         }
         fn delete_terminal_activity(&mut self) {}
     }

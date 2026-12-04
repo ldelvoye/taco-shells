@@ -98,6 +98,10 @@ impl Storage for Memory {
         sessions
     }
 
+    fn activity_written_ms(&self, _session: &SessionKey) -> Option<u64> {
+        None
+    }
+
     fn delete_terminal_activity(&mut self) {}
 
     fn read_agent_map(&self) -> Option<String> {
