@@ -1,16 +1,17 @@
 use taco_protocol::{AgentSignal, StartSource};
 
-use crate::harness::{AgentTitle, Harness, HarnessSetup, HookFields, Version};
+use crate::harness::{AgentTitle, Harness, HarnessSetup, HookFields, LiveSessions, Version};
 
 mod entries;
 mod found;
+mod live;
 mod payload;
 mod shared;
 mod text;
 
 pub use entries::{
-    ACTIVITY_SERVER, ACTIVITY_TOOLS, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL,
-    activity_tool_of, activity_tool_prefix, is_map_tool,
+    ACTIVITY_SERVER, ACTIVITY_TOOLS, FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS,
+    SHARE_TOOL, activity_tool_of, activity_tool_prefix, is_find_tool, is_map_tool,
 };
 pub use payload::reduced_payload;
 
@@ -48,6 +49,11 @@ static SETUP: HarnessSetup = HarnessSetup {
     minimum_version: (2, 1, 280),
 };
 
+static LIVE_SESSIONS: LiveSessions = LiveSessions {
+    folder: "sessions",
+    reader: live::read_live_session,
+};
+
 pub static CLAUDE: Harness = Harness {
     id: "claude",
     name: "Claude",
@@ -62,6 +68,7 @@ pub static CLAUDE: Harness = Harness {
     hook_reader: Some(hook_fields_of),
     start_source_reader: Some(start_source_of),
     setup: Some(&SETUP),
+    live_sessions: Some(&LIVE_SESSIONS),
 };
 
 /// Whether a value is a Claude Code session id: a UUID, in either case.

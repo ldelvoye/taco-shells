@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use taco_agents::{activity_tool_of, is_map_tool};
+use taco_agents::{activity_tool_of, is_find_tool, is_map_tool};
 
 const SUBAGENT_REASON: &str =
     "The activity panel is the main agent's; a subagent reports back to it instead.";
@@ -21,8 +21,9 @@ pub fn permission_answer(hook_input: &str) -> Option<String> {
     let tool_value = parsed.get("tool_name")?;
     let tool_name = tool_value.as_str()?;
 
-    // Open to subagents, unlike the panel's tools: it writes nothing to the panel.
-    if is_map_tool(tool_name) {
+    // Open to subagents, unlike the panel's tools: they write nothing to the panel.
+    let is_open_tool = is_map_tool(tool_name) || is_find_tool(tool_name);
+    if is_open_tool {
         return Some(allow_answer());
     }
 
@@ -79,7 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_is_denied_the_panel_and_allowed_the_map() {
+    fn a_subagent_is_denied_the_panel_and_allowed_the_map_and_find() {
         let own_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__share");
         let from_subagent = json!({"tool_name": own_tool, "agent_id": "a1"}).to_string();
 
@@ -98,12 +99,15 @@ mod tests {
         assert_eq!(permission_answer(&from_other_tool), None);
 
         let map_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__map");
-        let map_inputs = [
+        let find_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__find");
+        let open_inputs = [
             json!({"tool_name": map_tool}),
             json!({"tool_name": map_tool, "agent_id": "a1"}),
+            json!({"tool_name": find_tool}),
+            json!({"tool_name": find_tool, "agent_id": "a1"}),
         ];
-        for map_input in map_inputs {
-            let answer = permission_answer(&map_input.to_string()).unwrap();
+        for open_input in open_inputs {
+            let answer = permission_answer(&open_input.to_string()).unwrap();
             let decision: Value = serde_json::from_str(&answer).unwrap();
             assert_eq!(
                 decision["hookSpecificOutput"]["permissionDecision"],

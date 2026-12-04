@@ -1,3 +1,4 @@
+mod find_asks;
 mod http;
 mod map_asks;
 mod messages;
@@ -15,11 +16,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use taco_protocol::routes::{AGENT_MAP, CONTEXT, STOP};
+use taco_protocol::routes::{AGENT_MAP, CONTEXT, FIND, STOP};
 use taco_protocol::{HookMessage, deadlines};
 
 use taco_protocol::TOKEN_FILE_NAME;
 
+pub use find_asks::FindQuestion;
+use find_asks::ask_find;
 use http::{body_cap, drain_body, parse_head, read_body, read_head, write_response};
 pub use map_asks::MapQuestion;
 use map_asks::ask_map;
@@ -42,6 +45,7 @@ pub enum ListenerEvent {
     Hook(HookMessage),
     Question(Question),
     MapAsk(MapQuestion),
+    FindAsk(FindQuestion),
     UpdateCheck,
 }
 
@@ -249,6 +253,10 @@ fn handle(mut stream: TcpStream, deadline: Instant, serving: &Serving) {
         ask_map(stream, sent_token, &body, answer_by, serving);
         return;
     }
+    if head.route == FIND {
+        ask_find(stream, sent_token, &body, answer_by, serving);
+        return;
+    }
     let is_question = head.route == CONTEXT || head.route == STOP;
     if is_question {
         ask_question(stream, &head.route, sent_token, &body, answer_by, serving);
@@ -275,7 +283,8 @@ mod tests {
 
     use taco_protocol::routes::{AGENT_HOOK, SESSION_END, SESSION_START, SESSION_STATE};
     use taco_protocol::{
-        AgentSignal, HookCall, MapAnswer, MapAsk, MapAskBody, PORT_FILE_NAME, TOKEN_HEADER,
+        AgentSignal, FindAnswer, FindAsk, FindAskBody, FoundSessions, HookCall, MapAnswer, MapAsk,
+        MapAskBody, PORT_FILE_NAME, TOKEN_HEADER,
     };
 
     use super::test_support::*;
@@ -873,6 +882,54 @@ mod tests {
         assert_eq!(status, 403);
         let (status, _) = post_for_reply(port, "POST", AGENT_MAP, headers, b"{\"pids\":[1]}");
         assert_eq!(status, 400);
+        assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_find_ask_is_answered_with_what_the_workspace_says_and_refused_when_nothing_answers() {
+        let (sender, receiver) = mpsc::channel();
+        let asked = start_questioned(move |event| {
+            let _ = sender.send(event);
+        });
+        let port = asked.port;
+        let headers = &asked.token_header;
+        let sent = FindAskBody {
+            pids: vec![4, 5],
+            ask: FindAsk::Search {
+                text: "CTRL-113".to_string(),
+            },
+        };
+        let body = serde_json::to_string(&sent).unwrap();
+
+        let answering = {
+            let body = body.clone();
+            let headers = headers.clone();
+            thread::spawn(move || post_for_reply(port, "POST", FIND, &headers, body.as_bytes()))
+        };
+        let ListenerEvent::FindAsk(question) = next_event(&receiver) else {
+            panic!("not a find ask");
+        };
+        assert_eq!(question.pids, sent.pids);
+        assert_eq!(question.ask, sent.ask);
+        let said = FindAnswer::Search(FoundSessions::default());
+        question.reply.send(said.clone()).unwrap();
+        let (status, reply) = answering.join().unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<FindAnswer>(&reply).unwrap(), said);
+
+        let (status, reply) = post_for_reply(port, "POST", FIND, headers, body.as_bytes());
+        assert_eq!(status, 200);
+        let unanswered = FindAnswer::Refused("Taco Shells did not answer in time.".into());
+        assert_eq!(
+            serde_json::from_str::<FindAnswer>(&reply).unwrap(),
+            unanswered
+        );
+        let ListenerEvent::FindAsk(_held) = next_event(&receiver) else {
+            panic!("not a find ask");
+        };
+
+        let (status, _) = post_for_reply(port, "POST", FIND, "", body.as_bytes());
+        assert_eq!(status, 403);
         assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
     }
 

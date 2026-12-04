@@ -5,12 +5,12 @@ mod harness;
 
 pub use claude::CLAUDE;
 pub use claude::{
-    ACTIVITY_SERVER, ACTIVITY_TOOLS, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL,
-    activity_tool_of, activity_tool_prefix, is_map_tool, reduced_payload,
+    ACTIVITY_SERVER, ACTIVITY_TOOLS, FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS,
+    SHARE_TOOL, activity_tool_of, activity_tool_prefix, is_find_tool, is_map_tool, reduced_payload,
 };
 pub use harness::{
-    AgentTitle, EntryRead, Found, Harness, HarnessSetup, HookFields, PullRequestSeen, StepContext,
-    Version,
+    AgentTitle, EntryRead, Found, Harness, HarnessSetup, HookFields, LiveSession, LiveSessions,
+    PullRequestSeen, StepContext, Version,
 };
 
 /// What ends a text the app cut to fit, in the log and in what it hands an agent.

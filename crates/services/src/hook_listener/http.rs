@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use taco_protocol::TOKEN_HEADER;
 use taco_protocol::routes::{
-    AGENT_HOOK, AGENT_MAP, CONTEXT, SESSION_END, SESSION_START, SESSION_STATE, STOP,
+    AGENT_HOOK, AGENT_MAP, CONTEXT, FIND, SESSION_END, SESSION_START, SESSION_STATE, STOP,
 };
 
 use super::READ_DEADLINE;
@@ -168,7 +168,7 @@ pub(super) fn write_response(stream: &mut TcpStream, status: u16, body: Option<&
 pub(super) fn body_cap(route: &str) -> Option<u64> {
     match route {
         AGENT_HOOK | CONTEXT | STOP => Some(AGENT_HOOK_BODY_CAP),
-        SESSION_START | SESSION_END | SESSION_STATE | AGENT_MAP => Some(SMALL_BODY_CAP),
+        SESSION_START | SESSION_END | SESSION_STATE | AGENT_MAP | FIND => Some(SMALL_BODY_CAP),
         _ => None,
     }
 }

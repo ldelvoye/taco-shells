@@ -4,12 +4,14 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use taco_plugin::{
-    Request, Surroundings, ancestor_pids, ask, permission_answer, post, posts_for, question_for,
-    read_port, read_token, send_posts, serve, serves, session_start_output, stop_output,
+    Asks, Request, Surroundings, ancestor_pids, ask, permission_answer, post, posts_for,
+    question_for, read_port, read_token, send_posts, serve, serves, session_start_output,
+    stop_output,
 };
-use taco_protocol::routes::{AGENT_MAP, CONTEXT};
+use taco_protocol::routes::{AGENT_MAP, CONTEXT, FIND};
 use taco_protocol::{
-    ContextAnswer, MapAnswer, MapAsk, MapAskBody, PORT_FILE_VARIABLE, StopAnswer, deadlines,
+    ContextAnswer, FindAnswer, FindAsk, FindAskBody, MapAnswer, MapAsk, MapAskBody,
+    PORT_FILE_VARIABLE, StopAnswer, deadlines,
 };
 
 fn ask_app_about_map(map_ask: MapAsk) -> Option<MapAnswer> {
@@ -26,12 +28,33 @@ fn ask_app_about_map(map_ask: MapAsk) -> Option<MapAnswer> {
     serde_json::from_value::<MapAnswer>(reply).ok()
 }
 
+fn ask_app_to_find(find_ask: FindAsk) -> Option<FindAnswer> {
+    let port_file = std::env::var_os(PORT_FILE_VARIABLE)?;
+    let path = PathBuf::from(port_file);
+    let port = read_port(&path)?;
+    let token = read_token(&path);
+    let pids = ancestor_pids(std::os::unix::process::parent_id());
+
+    let body = FindAskBody {
+        pids,
+        ask: find_ask,
+    };
+    let text = serde_json::to_string(&body).ok()?;
+    let deadline = Instant::now() + deadlines::QUESTION;
+    let reply = ask(port, FIND, &text, token.as_deref(), deadline)?;
+    serde_json::from_value::<FindAnswer>(reply).ok()
+}
+
 fn run_mcp() -> std::io::Result<()> {
     let surroundings = Surroundings::from_environment();
     let serving = serves(&surroundings);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    serve(stdin.lock(), stdout.lock(), serving, &ask_app_about_map)
+    let asks = Asks {
+        map: &ask_app_about_map,
+        find: &ask_app_to_find,
+    };
+    serve(stdin.lock(), stdout.lock(), serving, &asks)
 }
 
 fn run_allow() -> std::io::Result<()> {

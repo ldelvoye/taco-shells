@@ -3,8 +3,9 @@ use serde_json::{Value, json};
 use taco_plugin::{posts_for, question_for};
 use taco_protocol::routes::{AGENT_HOOK, CONTEXT, SESSION_END, SESSION_START, SESSION_STATE, STOP};
 use taco_protocol::{
-    AgentHookBody, ContextAnswer, HarnessId, SessionEndBody, SessionStartBody, SessionStateBody,
-    StopAnswer,
+    AgentHookBody, ContextAnswer, FindAnswer, FindAsk, FindAskBody, FoundLine, FoundPlace,
+    FoundSession, FoundSessions, FoundTopic, FoundTopics, HarnessId, LineFrom, Reach,
+    SessionEndBody, SessionStartBody, SessionState, SessionStateBody, StopAnswer,
 };
 
 const PIDS: [u32; 2] = [42, 7];
@@ -21,6 +22,11 @@ const SUBAGENT_START: &str = r#"{"pids":[42,7],"harness":"claude","payload":{"ho
 const CONTEXT_QUESTION: &str = r#"{"pids":[42,7],"harness":"claude","payload":{"hook_event_name":"SessionStart","session_id":"s1","cwd":"/work","source":"resume"}}"#;
 const STOP_QUESTION: &str =
     r#"{"pids":[42,7],"harness":"claude","payload":{"hook_event_name":"Stop","session_id":"s1"}}"#;
+const FIND_SEARCH: &str = r#"{"pids":[42,7],"ask":{"action":"search","text":"CTRL-113"}}"#;
+const FIND_TOPICS: &str = r#"{"pids":[42,7],"ask":{"action":"topics","text":null}}"#;
+const FOUND_SEARCH: &str = r#"{"search":{"sessions":[{"harness":"claude","session_id":"s1","state":"running","now":"CTRL-113 review","cwd":"/work","place":{"row":"code-13","tab_group":null},"reach":{"name":"code-13","address":"uds:/tmp/cc-socks/9.sock"},"lines":[{"at_ms":5,"from":"prompt","text":"fix CTRL-113"}],"more_lines":0}],"more":0}}"#;
+const FOUND_TOPICS: &str = r#"{"topics":{"topics":[{"topic":"CTRL-113","sessions":[]}],"more":2}}"#;
+const FIND_REFUSED: &str = r#"{"refused":"off"}"#;
 
 fn claude() -> HarnessId {
     HarnessId(String::from("claude"))
@@ -196,6 +202,74 @@ fn the_wire_bodies_and_answers_are_pinned() {
         }
     );
     round_trips!(StopAnswer, "{}", StopAnswer::default());
+
+    round_trips!(
+        FindAskBody,
+        FIND_SEARCH,
+        FindAskBody {
+            pids: PIDS.to_vec(),
+            ask: FindAsk::Search {
+                text: String::from("CTRL-113"),
+            },
+        }
+    );
+    round_trips!(
+        FindAskBody,
+        FIND_TOPICS,
+        FindAskBody {
+            pids: PIDS.to_vec(),
+            ask: FindAsk::Topics { text: None },
+        }
+    );
+    let reach = Reach {
+        name: Some(String::from("code-13")),
+        address: Some(String::from("uds:/tmp/cc-socks/9.sock")),
+    };
+    let place = FoundPlace {
+        row: String::from("code-13"),
+        tab_group: None,
+    };
+    let line = FoundLine {
+        at_ms: Some(5),
+        from: LineFrom::Prompt,
+        text: String::from("fix CTRL-113"),
+    };
+    let running = FoundSession {
+        harness: claude(),
+        session_id: String::from("s1"),
+        state: SessionState::Running,
+        now: Some(String::from("CTRL-113 review")),
+        cwd: Some(String::from("/work")),
+        place: Some(place),
+        reach: Some(reach),
+        lines: vec![line],
+        more_lines: 0,
+    };
+    round_trips!(
+        FindAnswer,
+        FOUND_SEARCH,
+        FindAnswer::Search(FoundSessions {
+            sessions: vec![running],
+            more: 0,
+        })
+    );
+    let topic = FoundTopic {
+        topic: String::from("CTRL-113"),
+        sessions: Vec::new(),
+    };
+    round_trips!(
+        FindAnswer,
+        FOUND_TOPICS,
+        FindAnswer::Topics(FoundTopics {
+            topics: vec![topic],
+            more: 2,
+        })
+    );
+    round_trips!(
+        FindAnswer,
+        FIND_REFUSED,
+        FindAnswer::Refused(String::from("off"))
+    );
 
     let extra = r#"{"pids":[42,7],"harness":"claude","sessionId":"s1","cwd":"/work","hasConversation":true,"later":{"added":1}}"#;
     let tolerated: SessionStartBody = serde_json::from_str(extra).unwrap();
