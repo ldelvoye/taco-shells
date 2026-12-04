@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use taco_agents::{EntryRead, Found, PullRequestSeen};
 use taco_protocol::{
@@ -7,65 +7,73 @@ use taco_protocol::{
 };
 
 use crate::asking::{context_text, nudge_text};
-use crate::board::{NowLine, Seen, Sharing, TerminalBoard};
-use crate::log::{Log, line_of};
+use crate::board::{NowLine, Seen, Sharing, TerminalBoard, merged_shared};
+use crate::history::{History, Joined, SessionKey, page_across, placed, shown_entry};
+use crate::log::{Log, Page, line_of};
 use crate::outbound::Outbound;
 use crate::storage::Storage;
 
 const UNKNOWN_SUBAGENT: &str = "subagent";
 
-/// Agent Activity for every terminal: the logs, the boards and the terminal the panel watches.
+/// Agent Activity for every terminal: the sessions' logs and boards, each terminal's history and the terminal the panel watches.
 #[derive(Default)]
 pub(crate) struct Activity {
-    logs: BTreeMap<TerminalId, Log>,
-    boards: BTreeMap<TerminalId, TerminalBoard>,
-    /// What each terminal's background subagents were started for, by subagent id.
-    subagents: BTreeMap<TerminalId, BTreeMap<String, String>>,
+    logs: BTreeMap<SessionKey, Log>,
+    boards: BTreeMap<SessionKey, TerminalBoard>,
+    histories: BTreeMap<TerminalId, History>,
+    /// What each session's background subagents were started for, by subagent id.
+    subagents: BTreeMap<SessionKey, BTreeMap<String, String>>,
     /// The terminal Agent Activity shows; it is sent each entry as it is logged.
     watched: Option<TerminalId>,
 }
 
-// A terminal's board is read from its state file the first time it is needed.
+// A session's board is read from its state file the first time it is needed.
 fn loaded_board<'a>(
-    boards: &'a mut BTreeMap<TerminalId, TerminalBoard>,
+    boards: &'a mut BTreeMap<SessionKey, TerminalBoard>,
     storage: &dyn Storage,
-    terminal: &TerminalId,
+    session: &SessionKey,
 ) -> &'a mut TerminalBoard {
-    let entry = boards.entry(terminal.clone());
+    let entry = boards.entry(session.clone());
     entry.or_insert_with(|| {
-        let text = storage.read_state(terminal);
+        let text = storage.read_state(session);
         TerminalBoard::from_text(text)
     })
 }
 
-// A terminal's log is read from storage the first time it is needed.
+// A session's log is read from storage the first time it is needed.
 fn loaded_log<'a>(
-    logs: &'a mut BTreeMap<TerminalId, Log>,
+    logs: &'a mut BTreeMap<SessionKey, Log>,
     storage: &dyn Storage,
-    terminal: &TerminalId,
+    session: &SessionKey,
 ) -> &'a mut Log {
-    let entry = logs.entry(terminal.clone());
+    let entry = logs.entry(session.clone());
     entry.or_insert_with(|| {
-        let lines = storage.read_log(terminal);
+        let lines = storage.read_log(session);
         Log::from_lines(&lines)
     })
 }
 
 fn write_log(
     storage: &mut dyn Storage,
-    terminal: &TerminalId,
+    session: &SessionKey,
     log: &Log,
     entry: &ActivityEntry,
     rewrite: bool,
 ) -> bool {
     if rewrite {
         let lines = log.lines();
-        return storage.rewrite_log(terminal, &lines);
+        return storage.rewrite_log(session, &lines);
     }
     let Some(line) = line_of(entry) else {
         return false;
     };
-    storage.append_log(terminal, &line)
+    storage.append_log(session, &line)
+}
+
+fn write_board(storage: &mut dyn Storage, session: &SessionKey, board: &TerminalBoard) {
+    if let Some(text) = board.text() {
+        storage.write_state(session, &text);
+    }
 }
 
 impl Activity {
@@ -73,32 +81,41 @@ impl Activity {
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
-        session_id: &str,
+        session: &SessionKey,
         source: StartSource,
         now_ms: u64,
         out: &mut Vec<Outbound>,
     ) -> Option<String> {
+        let joined = self.history_of(terminal).start(session);
+        self.lift_cleared_mark(storage, session);
+        if source == StartSource::Cleared {
+            self.mark_cleared_before(storage, terminal, session, now_ms);
+        }
+        self.reload_if_joined(storage, terminal, session, joined, Some(session), out);
         let started = ActivityKind::SessionStarted { source };
-        self.log_entry(storage, terminal, out, |log| {
+        self.log_entry(storage, terminal, session, out, |log| {
             log.append(Author::App, started, now_ms)
         });
         if source != StartSource::Compacted {
             return None;
         }
-        let board = loaded_board(&mut self.boards, storage, terminal);
-        let shown = board.shown(Some(session_id));
-        let log = loaded_log(&mut self.logs, storage, terminal);
-        let notes = log.session_notes_newest_first();
-        context_text(shown.now.as_deref(), &notes)
+        let board = loaded_board(&mut self.boards, storage, session);
+        let mut now = None;
+        if let Some(line) = &board.now {
+            now = Some(line.text.clone());
+        }
+        let log = loaded_log(&mut self.logs, storage, session);
+        let notes = log.notes_newest_first();
+        context_text(now.as_deref(), &notes)
     }
 
     pub(crate) fn stop_nudge(
         &mut self,
         storage: &dyn Storage,
-        terminal: &TerminalId,
+        session: &SessionKey,
         directory: Option<&str>,
     ) -> Option<String> {
-        let log = loaded_log(&mut self.logs, storage, terminal);
+        let log = loaded_log(&mut self.logs, storage, session);
         let steps = log.open_steps();
         nudge_text(&steps, directory)
     }
@@ -107,10 +124,13 @@ impl Activity {
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
+        session: &SessionKey,
         now_ms: u64,
         out: &mut Vec<Outbound>,
     ) {
-        self.log_entry(storage, terminal, out, |log| {
+        let joined = self.history_of(terminal).include(session);
+        self.reload_if_joined(storage, terminal, session, joined, Some(session), out);
+        self.log_entry(storage, terminal, session, out, |log| {
             log.append(Author::App, ActivityKind::AskedForNote, now_ms)
         });
     }
@@ -120,7 +140,7 @@ impl Activity {
         storage: &dyn Storage,
         request: ActivityRequest,
         held: bool,
-        current_session: Option<&str>,
+        current_session: Option<&SessionKey>,
     ) -> Vec<Outbound> {
         let event = match request {
             ActivityRequest::Watch { terminal } => {
@@ -131,22 +151,13 @@ impl Activity {
                 if !held {
                     return Vec::new();
                 }
-                let board = self.shown_board(storage, &terminal, current_session);
-                let log = loaded_log(&mut self.logs, storage, &terminal);
-                let page = log.newest();
-                ActivityEvent::Loaded {
-                    terminal,
-                    entries: page.entries,
-                    complete: page.complete,
-                    board,
-                }
+                self.loaded(storage, &terminal, current_session)
             }
             ActivityRequest::Older { terminal, before } => {
                 if !held {
                     return Vec::new();
                 }
-                let log = loaded_log(&mut self.logs, storage, &terminal);
-                let page = log.older_than(before);
+                let page = self.page_of(storage, &terminal, Some(before));
                 ActivityEvent::Older {
                     terminal,
                     entries: page.entries,
@@ -157,8 +168,7 @@ impl Activity {
                 if !held {
                     return Vec::new();
                 }
-                let board = loaded_board(&mut self.boards, storage, &terminal);
-                let body = board.body_of(thing);
+                let body = self.body_of(storage, &terminal, thing);
                 ActivityEvent::Body {
                     terminal,
                     thing,
@@ -169,61 +179,77 @@ impl Activity {
         vec![Outbound::Activity(event)]
     }
 
-    pub(crate) fn terminal_exited(
-        &mut self,
-        storage: &mut dyn Storage,
-        terminal: &TerminalId,
-        frozen: bool,
-    ) {
-        // a frozen shutdown, a quit or the runtime dying, keeps the logs: the next launch reopens these terminals
-        if !frozen {
-            self.logs.remove(terminal);
-            self.boards.remove(terminal);
-            self.subagents.remove(terminal);
-            storage.delete_log(terminal);
-            storage.delete_state(terminal);
-        }
+    pub(crate) fn terminal_exited(&mut self, terminal: &TerminalId) {
+        self.histories.remove(terminal);
         if self.watched.as_ref() == Some(terminal) {
             self.watched = None;
         }
+        let mut held = BTreeSet::new();
+        for history in self.histories.values() {
+            for shown in history.shown() {
+                held.insert(shown.session.clone());
+            }
+        }
+        self.logs.retain(|session, _| held.contains(session));
+        self.boards.retain(|session, _| held.contains(session));
+        self.subagents.retain(|session, _| held.contains(session));
     }
 
+    pub(crate) fn histories(&self) -> &BTreeMap<TerminalId, History> {
+        &self.histories
+    }
+
+    pub(crate) fn restore_history(&mut self, terminal: &TerminalId, history: History) {
+        self.histories.insert(terminal.clone(), history);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn agent_started(
         &mut self,
-        storage: &dyn Storage,
+        storage: &mut dyn Storage,
         terminal: &TerminalId,
-        session_id: &str,
-        current_session: Option<&str>,
+        session: &SessionKey,
+        cwd: &str,
+        current_session: Option<&SessionKey>,
         shown_before: Option<Board>,
         out: &mut Vec<Outbound>,
     ) {
+        let joined = self.history_of(terminal).start(session);
+        self.lift_cleared_mark(storage, session);
+        let board = loaded_board(&mut self.boards, storage, session);
+        let known_cwd = board.cwd.as_deref() == Some(cwd);
+        if !known_cwd {
+            board.cwd = Some(cwd.to_string());
+            write_board(storage, session, board);
+        }
         // a new session hides the last one's now line
         self.board_changed(storage, terminal, current_session, shown_before, out);
-        let log = loaded_log(&mut self.logs, storage, terminal);
-        log.session_started(session_id);
+        self.reload_if_joined(storage, terminal, session, joined, current_session, out);
     }
 
     pub(crate) fn read_into_activity(
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
-        session_id: &str,
-        current_session: Option<&str>,
+        session: &SessionKey,
+        current_session: Option<&SessionKey>,
         read: EntryRead,
         now_ms: u64,
     ) -> Vec<Outbound> {
         let mut logged = Vec::new();
         let out = &mut logged;
+        let joined = self.history_of(terminal).include(session);
+        self.reload_if_joined(storage, terminal, session, joined, current_session, out);
         match read {
             EntryRead::Asked { text, turn } => {
-                self.log_entry(storage, terminal, out, |log| {
+                self.log_entry(storage, terminal, session, out, |log| {
                     log.append_prompt(text, turn, now_ms)
                 });
             }
             EntryRead::MessageIn {
                 from, text, turn, ..
             } => {
-                self.log_entry(storage, terminal, out, |log| {
+                self.log_entry(storage, terminal, session, out, |log| {
                     log.append_message_in(from, text, turn, now_ms)
                 });
             }
@@ -232,7 +258,7 @@ impl Activity {
                 description: Some(description),
                 ..
             } => {
-                let started = self.subagents.entry(terminal.clone()).or_default();
+                let started = self.subagents.entry(session.clone()).or_default();
                 started.insert(agent, description);
             }
             EntryRead::SubagentNamed { .. }
@@ -240,42 +266,44 @@ impl Activity {
             | EntryRead::SubagentBegan { .. }
             | EntryRead::SubagentEnded { .. } => {}
             EntryRead::SubagentReport { agent, text, turn } => {
-                let description = self.subagent_description(terminal, agent);
+                let description = self.subagent_description(session, agent);
                 let from = Peer {
                     name: Some(description),
                     address: None,
                 };
-                self.log_entry(storage, terminal, out, |log| {
+                self.log_entry(storage, terminal, session, out, |log| {
                     log.append_message_in(from, text, turn, now_ms)
                 });
             }
             EntryRead::BackgroundFinished { what, failed, turn } => {
-                self.log_entry(storage, terminal, out, |log| {
+                self.log_entry(storage, terminal, session, out, |log| {
                     log.append_background_finished(what, failed, turn, now_ms)
                 });
             }
             EntryRead::SessionNotice { text, turn } => {
-                self.log_entry(storage, terminal, out, |log| {
+                self.log_entry(storage, terminal, session, out, |log| {
                     log.append_session_notice(text, turn, now_ms)
                 });
             }
             EntryRead::Step { step, context } => {
-                self.log_entry(storage, terminal, out, |log| {
+                self.log_entry(storage, terminal, session, out, |log| {
                     log.append_step(step, &context, now_ms)
                 });
             }
             EntryRead::MessageOut {
                 to, text, context, ..
             } => {
-                self.log_entry(storage, terminal, out, |log| {
+                self.log_entry(storage, terminal, session, out, |log| {
                     log.append_message_out(to, text, &context, now_ms)
                 });
             }
             EntryRead::Note { text } => {
-                self.log_entry(storage, terminal, out, |log| log.append_note(text, now_ms));
+                self.log_entry(storage, terminal, session, out, |log| {
+                    log.append_note(text, now_ms)
+                });
             }
             EntryRead::Now { text } => {
-                self.set_now(storage, terminal, session_id, current_session, text, out)
+                self.set_now(storage, terminal, session, current_session, text, out)
             }
             EntryRead::Share {
                 kind,
@@ -291,7 +319,7 @@ impl Activity {
                     body,
                     at_ms: now_ms,
                 };
-                self.share(storage, terminal, current_session, sharing, out);
+                self.share(storage, terminal, session, current_session, sharing, out);
             }
             EntryRead::Found(Found::Thing {
                 kind,
@@ -306,20 +334,135 @@ impl Activity {
                     body: None,
                     at_ms: now_ms,
                 };
-                self.share(storage, terminal, current_session, sharing, out);
+                self.share(storage, terminal, session, current_session, sharing, out);
             }
             EntryRead::Found(Found::PullRequest(seen)) => {
-                self.pull_request_seen(storage, terminal, current_session, seen, now_ms, out);
+                self.pull_request_seen(
+                    storage,
+                    terminal,
+                    session,
+                    current_session,
+                    seen,
+                    now_ms,
+                    out,
+                );
             }
         }
         logged
     }
 
-    fn subagent_description(&self, terminal: &TerminalId, agent: Option<String>) -> String {
+    fn history_of(&mut self, terminal: &TerminalId) -> &mut History {
+        let entry = self.histories.entry(terminal.clone());
+        entry.or_default()
+    }
+
+    fn lift_cleared_mark(&mut self, storage: &mut dyn Storage, session: &SessionKey) {
+        let board = loaded_board(&mut self.boards, storage, session);
+        if board.cleared_ms.is_none() {
+            return;
+        }
+        board.cleared_ms = None;
+        write_board(storage, session, board);
+    }
+
+    fn mark_cleared_before(
+        &mut self,
+        storage: &mut dyn Storage,
+        terminal: &TerminalId,
+        session: &SessionKey,
+        now_ms: u64,
+    ) {
+        let Some(history) = self.histories.get(terminal) else {
+            return;
+        };
+        let Some(before) = history.before(session) else {
+            return;
+        };
+        let cleared = before.session.clone();
+        let board = loaded_board(&mut self.boards, storage, &cleared);
+        board.cleared_ms = Some(now_ms);
+        write_board(storage, &cleared, board);
+    }
+
+    // A session that joins with entries already logged changes what the watched terminal holds, so the window is sent it whole.
+    fn reload_if_joined(
+        &mut self,
+        storage: &dyn Storage,
+        terminal: &TerminalId,
+        session: &SessionKey,
+        joined: Joined,
+        current_session: Option<&SessionKey>,
+        out: &mut Vec<Outbound>,
+    ) {
+        if joined == Joined::Unchanged || self.watched.as_ref() != Some(terminal) {
+            return;
+        }
+        let log = loaded_log(&mut self.logs, storage, session);
+        if log.is_empty() {
+            return;
+        }
+        let loaded = self.loaded(storage, terminal, current_session);
+        out.push(Outbound::Activity(loaded));
+    }
+
+    fn loaded(
+        &mut self,
+        storage: &dyn Storage,
+        terminal: &TerminalId,
+        current_session: Option<&SessionKey>,
+    ) -> ActivityEvent {
+        let board = self.shown_board(storage, terminal, current_session);
+        let page = self.page_of(storage, terminal, None);
+        ActivityEvent::Loaded {
+            terminal: terminal.clone(),
+            entries: page.entries,
+            complete: page.complete,
+            board,
+        }
+    }
+
+    fn page_of(
+        &mut self,
+        storage: &dyn Storage,
+        terminal: &TerminalId,
+        before: Option<u64>,
+    ) -> Page {
+        let Some(history) = self.histories.get(terminal) else {
+            return Page {
+                entries: Vec::new(),
+                complete: true,
+            };
+        };
+        for shown in history.shown() {
+            loaded_log(&mut self.logs, storage, &shown.session);
+        }
+        let mut logs = Vec::new();
+        for shown in history.shown() {
+            if let Some(log) = self.logs.get(&shown.session) {
+                logs.push((log, shown.slot));
+            }
+        }
+        page_across(&logs, before)
+    }
+
+    fn body_of(
+        &mut self,
+        storage: &dyn Storage,
+        terminal: &TerminalId,
+        thing: u64,
+    ) -> Option<String> {
+        let (slot, id) = placed(thing);
+        let history = self.histories.get(terminal)?;
+        let session = history.session_at(slot)?;
+        let board = loaded_board(&mut self.boards, storage, session);
+        board.body_of(id)
+    }
+
+    fn subagent_description(&self, session: &SessionKey, agent: Option<String>) -> String {
         let Some(agent) = agent else {
             return UNKNOWN_SUBAGENT.to_string();
         };
-        let Some(started) = self.subagents.get(terminal) else {
+        let Some(started) = self.subagents.get(session) else {
             return UNKNOWN_SUBAGENT.to_string();
         };
         match started.get(&agent) {
@@ -333,50 +476,70 @@ impl Activity {
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
-        current_session: Option<&str>,
+        session: &SessionKey,
+        current_session: Option<&SessionKey>,
         sharing: Sharing,
         out: &mut Vec<Outbound>,
     ) {
         let shown_before = self.watched_board(storage, terminal, current_session);
         let at_ms = sharing.at_ms;
-        let board = loaded_board(&mut self.boards, storage, terminal);
+        let board = loaded_board(&mut self.boards, storage, session);
         let thing = board.share(sharing);
-        if let Some(text) = board.text() {
-            storage.write_state(terminal, &text);
-        }
+        write_board(storage, session, board);
         self.board_changed(storage, terminal, current_session, shown_before, out);
-        self.log_shared(storage, terminal, thing, at_ms, out);
+        self.log_shared(storage, terminal, session, thing, at_ms, out);
     }
 
     // A pull request the agent opened joins Shared with a line in the log; one it merged or closed changes in place.
+    #[allow(clippy::too_many_arguments)]
     fn pull_request_seen(
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
-        current_session: Option<&str>,
+        session: &SessionKey,
+        current_session: Option<&SessionKey>,
         seen: PullRequestSeen,
         now_ms: u64,
         out: &mut Vec<Outbound>,
     ) {
         let shown_before = self.watched_board(storage, terminal, current_session);
-        let board = loaded_board(&mut self.boards, storage, terminal);
+        let holder = self.pull_request_holder(storage, terminal, session, &seen);
+        let board = loaded_board(&mut self.boards, storage, &holder);
         let outcome = board.pull_request_seen(seen, now_ms);
         if outcome == Seen::Nothing {
             return;
         }
-        if let Some(text) = board.text() {
-            storage.write_state(terminal, &text);
-        }
+        write_board(storage, &holder, board);
         self.board_changed(storage, terminal, current_session, shown_before, out);
         if let Seen::Added(thing) = outcome {
-            self.log_shared(storage, terminal, thing, now_ms, out);
+            self.log_shared(storage, terminal, &holder, thing, now_ms, out);
         }
+    }
+
+    fn pull_request_holder(
+        &mut self,
+        storage: &dyn Storage,
+        terminal: &TerminalId,
+        session: &SessionKey,
+        seen: &PullRequestSeen,
+    ) -> SessionKey {
+        let Some(history) = self.histories.get(terminal) else {
+            return session.clone();
+        };
+        for shown in history.shown().iter().rev() {
+            let board = loaded_board(&mut self.boards, storage, &shown.session);
+            if board.holds_pull_request(seen.url.as_deref(), seen.number) {
+                return shown.session.clone();
+            }
+        }
+        session.clone()
     }
 
     fn log_shared(
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
+        session: &SessionKey,
         thing: SharedThing,
         at_ms: u64,
         out: &mut Vec<Outbound>,
@@ -386,18 +549,40 @@ impl Activity {
             thing: thing.id,
             title: thing.title,
         };
-        self.log_entry(storage, terminal, out, |log| log.append(by, kind, at_ms));
+        self.log_entry(storage, terminal, session, out, |log| {
+            log.append(by, kind, at_ms)
+        });
     }
 
-    /// The board Agent Activity shows for a terminal: its now line only while the session that wrote it is the terminal's.
+    /// The board Agent Activity shows for a terminal: the current session's now line, and Shared across its history.
     fn shown_board(
         &mut self,
         storage: &dyn Storage,
         terminal: &TerminalId,
-        current_session: Option<&str>,
+        current_session: Option<&SessionKey>,
     ) -> Board {
-        let board = loaded_board(&mut self.boards, storage, terminal);
-        board.shown(current_session)
+        let Some(history) = self.histories.get(terminal) else {
+            return Board::default();
+        };
+        for shown in history.shown() {
+            loaded_board(&mut self.boards, storage, &shown.session);
+        }
+        let mut now = None;
+        if let Some(current) = current_session
+            && history.slot_of(current).is_some()
+            && let Some(board) = self.boards.get(current)
+            && let Some(line) = &board.now
+        {
+            now = Some(line.text.clone());
+        }
+        let mut boards = Vec::new();
+        for shown in history.shown() {
+            if let Some(board) = self.boards.get(&shown.session) {
+                boards.push((board, shown.slot));
+            }
+        }
+        let shared = merged_shared(&boards);
+        Board { now, shared }
     }
 
     // Taken before a change, so `board_changed` can tell whether what the watched terminal shows changed.
@@ -405,7 +590,7 @@ impl Activity {
         &mut self,
         storage: &dyn Storage,
         terminal: &TerminalId,
-        current_session: Option<&str>,
+        current_session: Option<&SessionKey>,
     ) -> Option<Board> {
         if self.watched.as_ref() != Some(terminal) {
             return None;
@@ -418,7 +603,7 @@ impl Activity {
         &mut self,
         storage: &dyn Storage,
         terminal: &TerminalId,
-        current_session: Option<&str>,
+        current_session: Option<&SessionKey>,
         shown_before: Option<Board>,
         out: &mut Vec<Outbound>,
     ) {
@@ -440,15 +625,15 @@ impl Activity {
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
-        session_id: &str,
-        current_session: Option<&str>,
+        session: &SessionKey,
+        current_session: Option<&SessionKey>,
         text: String,
         out: &mut Vec<Outbound>,
     ) {
         let shown_before = self.watched_board(storage, terminal, current_session);
-        let board = loaded_board(&mut self.boards, storage, terminal);
+        let board = loaded_board(&mut self.boards, storage, session);
         let line = NowLine {
-            session_id: session_id.to_string(),
+            session_id: session.session_id.clone(),
             text,
         };
         // the same line again changes nothing, so it costs no write
@@ -457,41 +642,37 @@ impl Activity {
         }
         board.now = Some(line);
         // a failed write leaves the file behind until the next change, which writes it whole
-        if let Some(text) = board.text() {
-            storage.write_state(terminal, &text);
-        }
+        write_board(storage, session, board);
         self.board_changed(storage, terminal, current_session, shown_before, out);
     }
 
-    // The log belongs to the terminal, not to one session of its agent, so every session in it appends to the same one.
     fn log_entry(
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
+        session: &SessionKey,
         out: &mut Vec<Outbound>,
         append: impl FnOnce(&mut Log) -> ActivityEntry,
     ) {
-        let log = loaded_log(&mut self.logs, storage, terminal);
+        let log = loaded_log(&mut self.logs, storage, session);
         let entry = append(log);
         let rewrite = log.needs_rewrite();
-        let succeeded = write_log(storage, terminal, log, &entry, rewrite);
+        let succeeded = write_log(storage, session, log, &entry, rewrite);
         log.file_written(rewrite, succeeded);
-        if self.watched.as_ref() == Some(terminal) {
-            let appended = ActivityEvent::Appended {
-                terminal: terminal.clone(),
-                entry,
-            };
-            out.push(Outbound::Activity(appended));
+        if self.watched.as_ref() != Some(terminal) {
+            return;
         }
-    }
-
-    pub(crate) fn drop_orphan_logs(&mut self, storage: &mut dyn Storage, held: &[TerminalId]) {
-        let stored = storage.activity_terminals();
-        for terminal in stored {
-            if !held.contains(&terminal) {
-                storage.delete_log(&terminal);
-                storage.delete_state(&terminal);
-            }
-        }
+        let Some(history) = self.histories.get(terminal) else {
+            return;
+        };
+        let Some(slot) = history.slot_of(session) else {
+            return;
+        };
+        let shown = shown_entry(entry, slot);
+        let appended = ActivityEvent::Appended {
+            terminal: terminal.clone(),
+            entry: shown,
+        };
+        out.push(Outbound::Activity(appended));
     }
 }

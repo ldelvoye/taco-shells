@@ -14,7 +14,7 @@ use taco_protocol::{
 };
 use taco_services::{AgentMenuAction, AgentSetupNoticeKind, AgentSetupView, done_text};
 use taco_settings::{Appearance, Config, KeymapChange, SettingChange, apply_settings_layer};
-use taco_workspace::{Options, Outbound, Storage, Workspace};
+use taco_workspace::{Options, Outbound, SessionKey, Storage, Workspace};
 
 use crate::activity_panel::now_ms;
 use crate::link::Ports;
@@ -30,8 +30,8 @@ const REFUSED_KEYMAP_WRITE: &str = "keybindings.json is read-only, so nothing wa
 #[derive(Default)]
 struct Memory {
     save: Option<String>,
-    logs: BTreeMap<TerminalId, Vec<String>>,
-    states: BTreeMap<TerminalId, String>,
+    logs: BTreeMap<SessionKey, Vec<String>>,
+    states: BTreeMap<SessionKey, String>,
     agent_map: Option<String>,
 }
 
@@ -53,50 +53,52 @@ impl Storage for Memory {
         true
     }
 
-    fn read_log(&self, terminal: &TerminalId) -> Vec<String> {
-        match self.logs.get(terminal) {
+    fn read_log(&self, session: &SessionKey) -> Vec<String> {
+        match self.logs.get(session) {
             Some(lines) => lines.clone(),
             None => Vec::new(),
         }
     }
 
-    fn append_log(&mut self, terminal: &TerminalId, line: &str) -> bool {
-        let lines = self.logs.entry(terminal.clone()).or_default();
+    fn append_log(&mut self, session: &SessionKey, line: &str) -> bool {
+        let lines = self.logs.entry(session.clone()).or_default();
         lines.push(line.to_string());
         true
     }
 
-    fn rewrite_log(&mut self, terminal: &TerminalId, lines: &[String]) -> bool {
-        self.logs.insert(terminal.clone(), lines.to_vec());
+    fn rewrite_log(&mut self, session: &SessionKey, lines: &[String]) -> bool {
+        self.logs.insert(session.clone(), lines.to_vec());
         true
     }
 
-    fn delete_log(&mut self, terminal: &TerminalId) {
-        self.logs.remove(terminal);
+    fn delete_log(&mut self, session: &SessionKey) {
+        self.logs.remove(session);
     }
 
-    fn read_state(&self, terminal: &TerminalId) -> Option<String> {
-        self.states.get(terminal).cloned()
+    fn read_state(&self, session: &SessionKey) -> Option<String> {
+        self.states.get(session).cloned()
     }
 
-    fn write_state(&mut self, terminal: &TerminalId, text: &str) -> bool {
-        self.states.insert(terminal.clone(), text.to_string());
+    fn write_state(&mut self, session: &SessionKey, text: &str) -> bool {
+        self.states.insert(session.clone(), text.to_string());
         true
     }
 
-    fn delete_state(&mut self, terminal: &TerminalId) {
-        self.states.remove(terminal);
+    fn delete_state(&mut self, session: &SessionKey) {
+        self.states.remove(session);
     }
 
-    fn activity_terminals(&self) -> Vec<TerminalId> {
-        let mut terminals: Vec<TerminalId> = self.logs.keys().cloned().collect();
-        for terminal in self.states.keys() {
-            if !terminals.contains(terminal) {
-                terminals.push(terminal.clone());
+    fn activity_sessions(&self) -> Vec<SessionKey> {
+        let mut sessions: Vec<SessionKey> = self.logs.keys().cloned().collect();
+        for session in self.states.keys() {
+            if !sessions.contains(session) {
+                sessions.push(session.clone());
             }
         }
-        terminals
+        sessions
     }
+
+    fn delete_terminal_activity(&mut self) {}
 
     fn read_agent_map(&self) -> Option<String> {
         self.agent_map.clone()

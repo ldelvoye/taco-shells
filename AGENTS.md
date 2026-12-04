@@ -52,7 +52,7 @@ Two processes live as long as the app: the app itself (`taco-shells`) and the ru
 
 ## What must not change by accident
 
-- **The stored files.** `workspace.json`, `agent-map.json`, each terminal's `activity/<id>.jsonl` and its `<id>.state.json` are protocol types written as they are, so renaming a variant or a field is a format change. The golden tests in `crates/workspace` hold each one: `a_save_this_build_wrote_reads_back_whole_and_writes_the_same_text` (`save.rs`), `a_saved_map_reads_back_and_what_was_running_is_stopped` (`agent_map.rs`), `a_log_this_build_wrote_reads_back_whole_and_writes_the_same_lines` (`log.rs`) and `a_state_file_this_build_wrote_reads_back_whole…` (`board.rs`). A pull request that changes one changes its golden text on purpose and says so.
+- **The stored files.** `workspace.json`, `agent-map.json`, each agent session's `activity/<harness>/<session id>.jsonl` and its `activity/<harness>/<session id>.state.json` are protocol types written as they are, so renaming a variant or a field is a format change. The golden tests in `crates/workspace` hold each one: `a_save_this_build_wrote_reads_back_whole_and_writes_the_same_text` (`save.rs`), `a_saved_map_reads_back_and_what_was_running_is_stopped` (`agent_map.rs`), `a_log_this_build_wrote_reads_back_whole_and_writes_the_same_lines` (`log.rs`) and `a_state_file_this_build_wrote_reads_back_whole…` (`board.rs`). A pull request that changes one changes its golden text on purpose and says so.
 - **The hook wire.** `crates/services/tests/hook_contract.rs` pins what the plugin posts and what the listener reads. Any field added to the contract must be optional with a default, because a shell opened before an update keeps running the plugin it started with.
 - **The app-to-runtime wire** needs no versioning: both programs come from one bundle, and the runtime ends with the app.
 
@@ -118,7 +118,7 @@ Small parts drawn in several places have one copy each:
 
 Agent Activity groups an agent's steps into stretches, each named by the `seq` of its first step. Only the agent's note closes a stretch and takes its steps. A new turn (a new or missing `prompt_id`) or a new session id ends one with no note, and a compaction keeps it, since the session id is the same. A subagent's step that arrives late joins its own turn's last stretch.
 
-Each terminal keeps `activity/<id>.jsonl` and `<id>.state.json`, the save is `workspace.json`, and the agent map is `agent-map.json`. All four are mode 0600 and replaced by writing a temporary file and renaming it. A quit or a runtime death freezes the workspace, which keeps every log and the map for the next launch; closing a terminal deletes its log and state file and takes it off the map.
+Each agent session keeps a log and a state file, `activity/<harness>/<session id>.jsonl` and `<session id>.state.json`, the save is `workspace.json`, and the agent map is `agent-map.json`. All four are mode 0600 and replaced by writing a temporary file and renaming it. A terminal keeps the ordered history of the sessions it has shown, saved with its row in `workspace.json`, and the panel shows them as one sequence: each session's entries, and its shared things, are numbered under that session's slot in the terminal, `slot * 2^40 + number`. Closing a terminal deletes no log and takes it off the map. Files from the one-log-per-terminal layout are deleted at launch. A quit or a runtime death freezes the workspace, which keeps the save and the map as they were for the next launch.
 
 The four files hold protocol types written as they are. The golden tests in `log.rs`, `board.rs`, `save.rs` and `agent_map.rs` must still read back, so a pull request that changes one changes its golden text on purpose and says so.
 
@@ -264,9 +264,8 @@ Known and not bugs to chase without reading this first.
 - The artifact payload (`tool_response.url`, `title`) is read from session transcripts and is unconfirmed on a live hook until its first real use.
 - An agent that creates fifty markdown files adds fifty things to Shared and fifty Shared lines to the log; nothing groups the app's own finds below Shared's cap of 100.
 - `title_of` is narrower than a letter-and-mark pattern; Claude Code's glyphs are unaffected.
-- After a failed restore (an unreadable save, copied aside), no activity log is deleted until the next successful restore or a launch with `restoreOnLaunch` off.
-- A terminal has one open stretch, so two agent sessions running at once in one terminal mix their steps, and either one's note takes both.
-- A state file from a newer build reads as an empty board and is replaced at the next write, so going back to an older build drops Shared for the terminals open at the time.
+- A state file from a newer build reads as an empty board and is replaced at the next write, so going back to an older build drops Shared for the sessions running at the time.
+- Two agent sessions running at once in one terminal each keep their own log, but the panel streams only the entries of the one that started last; the other's show at the next load.
 
 **Services and the plugin.**
 - The listener reads one request at a time, each with a 1 s read deadline, so a local process that keeps opening connections and sending nothing can delay or drop hook posts while it lasts; a question's answer is written on its own thread and never holds the loop.

@@ -7,7 +7,7 @@ use taco_protocol::{
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use crate::{Options, Outbound, Storage, Workspace};
+use crate::{Options, Outbound, SessionKey, Storage, Workspace};
 
 mod activity;
 mod save;
@@ -21,8 +21,9 @@ struct Disk {
     file: Arc<Mutex<Option<String>>>,
     writes: Arc<Mutex<usize>>,
     failing: Arc<Mutex<bool>>,
-    logs: Arc<Mutex<BTreeMap<TerminalId, Vec<String>>>>,
-    states: Arc<Mutex<BTreeMap<TerminalId, String>>>,
+    logs: Arc<Mutex<BTreeMap<SessionKey, Vec<String>>>>,
+    states: Arc<Mutex<BTreeMap<SessionKey, String>>>,
+    terminal_files: Arc<Mutex<Vec<String>>>,
     agent_map: Arc<Mutex<Option<String>>>,
 }
 
@@ -60,65 +61,69 @@ impl Storage for Disk {
         true
     }
 
-    fn read_log(&self, terminal: &TerminalId) -> Vec<String> {
+    fn read_log(&self, session: &SessionKey) -> Vec<String> {
         let logs = self.logs.lock().unwrap();
-        match logs.get(terminal) {
+        match logs.get(session) {
             Some(lines) => lines.clone(),
             None => Vec::new(),
         }
     }
 
-    fn append_log(&mut self, terminal: &TerminalId, line: &str) -> bool {
+    fn append_log(&mut self, session: &SessionKey, line: &str) -> bool {
         if *self.failing.lock().unwrap() {
             return false;
         }
         let mut logs = self.logs.lock().unwrap();
-        let lines = logs.entry(terminal.clone()).or_default();
+        let lines = logs.entry(session.clone()).or_default();
         lines.push(line.to_string());
         true
     }
 
-    fn rewrite_log(&mut self, terminal: &TerminalId, lines: &[String]) -> bool {
+    fn rewrite_log(&mut self, session: &SessionKey, lines: &[String]) -> bool {
         if *self.failing.lock().unwrap() {
             return false;
         }
         let mut logs = self.logs.lock().unwrap();
-        logs.insert(terminal.clone(), lines.to_vec());
+        logs.insert(session.clone(), lines.to_vec());
         true
     }
 
-    fn delete_log(&mut self, terminal: &TerminalId) {
-        self.logs.lock().unwrap().remove(terminal);
+    fn delete_log(&mut self, session: &SessionKey) {
+        self.logs.lock().unwrap().remove(session);
     }
 
-    fn read_state(&self, terminal: &TerminalId) -> Option<String> {
+    fn read_state(&self, session: &SessionKey) -> Option<String> {
         let states = self.states.lock().unwrap();
-        states.get(terminal).cloned()
+        states.get(session).cloned()
     }
 
-    fn write_state(&mut self, terminal: &TerminalId, text: &str) -> bool {
+    fn write_state(&mut self, session: &SessionKey, text: &str) -> bool {
         if *self.failing.lock().unwrap() {
             return false;
         }
         let mut states = self.states.lock().unwrap();
-        states.insert(terminal.clone(), text.to_string());
+        states.insert(session.clone(), text.to_string());
         true
     }
 
-    fn delete_state(&mut self, terminal: &TerminalId) {
-        self.states.lock().unwrap().remove(terminal);
+    fn delete_state(&mut self, session: &SessionKey) {
+        self.states.lock().unwrap().remove(session);
     }
 
-    fn activity_terminals(&self) -> Vec<TerminalId> {
+    fn activity_sessions(&self) -> Vec<SessionKey> {
         let logs = self.logs.lock().unwrap();
         let states = self.states.lock().unwrap();
-        let mut terminals: Vec<TerminalId> = logs.keys().cloned().collect();
-        for terminal in states.keys() {
-            if !terminals.contains(terminal) {
-                terminals.push(terminal.clone());
+        let mut sessions: Vec<SessionKey> = logs.keys().cloned().collect();
+        for session in states.keys() {
+            if !sessions.contains(session) {
+                sessions.push(session.clone());
             }
         }
-        terminals
+        sessions
+    }
+
+    fn delete_terminal_activity(&mut self) {
+        self.terminal_files.lock().unwrap().clear();
     }
 
     fn read_agent_map(&self) -> Option<String> {
@@ -140,6 +145,13 @@ fn id(name: &str) -> TerminalId {
 
 fn claude() -> HarnessId {
     HarnessId("claude".into())
+}
+
+fn key(session_id: &str) -> SessionKey {
+    SessionKey {
+        harness: claude(),
+        session_id: session_id.into(),
+    }
 }
 
 fn options_on(disk: &Disk, first_id: usize) -> Options {
@@ -275,11 +287,20 @@ fn prompted(
 }
 
 fn now_set(workspace: &mut Workspace, terminal: &str, text: &str) -> Vec<Outbound> {
+    now_set_in(workspace, terminal, SESSION, text)
+}
+
+fn now_set_in(
+    workspace: &mut Workspace,
+    terminal: &str,
+    session_id: &str,
+    text: &str,
+) -> Vec<Outbound> {
     let tool = format!("{}{NOW_TOOL}", activity_tool_prefix());
     let payload = serde_json::json!({ "tool_name": tool, "tool_input": { "text": text } });
     let call = HookCall::AgentHook {
         harness: claude(),
-        session_id: SESSION.into(),
+        session_id: session_id.into(),
         event: "PostToolUse".into(),
         payload: payload.to_string(),
     };

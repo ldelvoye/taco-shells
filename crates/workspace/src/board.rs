@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use taco_agents::PullRequestSeen;
-use taco_protocol::{Author, Board, PrState, SharedTarget, SharedThing};
+use taco_protocol::{Author, PrState, SharedTarget, SharedThing};
+
+use crate::history::shown_thing;
 
 /// How many things Shared keeps; the oldest goes as a new one comes.
 pub const KEPT_THINGS: usize = 100;
@@ -39,7 +41,7 @@ pub struct Sharing {
     pub at_ms: u64,
 }
 
-/// What a terminal's state file holds, beside its log. Fields missing from the file read as empty.
+/// What a session's state file holds, beside its log. Fields missing from the file read as empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TerminalBoard {
     pub now: Option<NowLine>,
@@ -48,6 +50,12 @@ pub struct TerminalBoard {
     pub shared: Vec<KeptThing>,
     #[serde(default)]
     pub next_thing: u64,
+    /// When a clear in its terminal ended the session; none while it has not been cleared.
+    #[serde(default)]
+    pub cleared_ms: Option<u64>,
+    /// The folder the session runs in.
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,21 +95,6 @@ impl TerminalBoard {
             board: self,
         };
         serde_json::to_string(&file).ok()
-    }
-
-    /// The board the panel shows while `session` is the terminal's agent session: a now line from another session is hidden.
-    pub fn shown(&self, session: Option<&str>) -> Board {
-        let mut now = None;
-        if let Some(line) = &self.now
-            && session == Some(line.session_id.as_str())
-        {
-            now = Some(line.text.clone());
-        }
-        let things = self.shared.iter().map(|kept| kept.thing.clone());
-        Board {
-            now,
-            shared: things.collect(),
-        }
     }
 
     /// Puts a shared thing at the top of Shared, replacing an earlier one with the same link, file or pull request,
@@ -194,6 +187,12 @@ impl TerminalBoard {
         Seen::Added(thing)
     }
 
+    /// Whether Shared holds this pull request, by its link or, with no link, by a number no other kept one has.
+    pub fn holds_pull_request(&self, url: Option<&str>, number: u64) -> bool {
+        let index = self.pull_request_index(url, number);
+        index.is_some()
+    }
+
     // The pull request kept with this link. With no link, the one kept with this number, only when no other kept
     // pull request has that number: two would be two repositories', and the command does not say which.
     fn pull_request_index(&self, url: Option<&str>, number: u64) -> Option<usize> {
@@ -219,6 +218,49 @@ impl TerminalBoard {
             _ => None,
         }
     }
+}
+
+/// One Shared list for a terminal's sessions: each thing renumbered under its slot, newest first, one per link, file or pull request, at most `KEPT_THINGS`.
+pub fn merged_shared(boards: &[(&TerminalBoard, u32)]) -> Vec<SharedThing> {
+    let mut next = vec![0; boards.len()];
+    let mut merged: Vec<SharedThing> = Vec::new();
+    while merged.len() < KEPT_THINGS {
+        let Some(chosen) = newest_next(boards, &next) else {
+            break;
+        };
+        let (board, slot) = boards[chosen];
+        let kept = &board.shared[next[chosen]];
+        next[chosen] += 1;
+        let mut merged_so_far = merged.iter();
+        let already_listed =
+            merged_so_far.any(|listed| same_place(&listed.target, &kept.thing.target));
+        if already_listed {
+            continue;
+        }
+        let thing = kept.thing.clone();
+        let shown = shown_thing(thing, slot);
+        merged.push(shown);
+    }
+    merged
+}
+
+fn newest_next(boards: &[(&TerminalBoard, u32)], next: &[usize]) -> Option<usize> {
+    let mut newest: Option<(usize, u64)> = None;
+    for (index, (board, _)) in boards.iter().enumerate() {
+        let Some(kept) = board.shared.get(next[index]) else {
+            continue;
+        };
+        let at_ms = kept.thing.at_ms;
+        let newer = match newest {
+            Some((_, newest_ms)) => at_ms >= newest_ms,
+            None => true,
+        };
+        if newer {
+            newest = Some((index, at_ms));
+        }
+    }
+    let (index, _) = newest?;
+    Some(index)
 }
 
 fn text_target(body: Option<&str>) -> SharedTarget {
@@ -270,6 +312,7 @@ fn same_place(kept: &SharedTarget, new: &SharedTarget) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::SLOT_SPAN;
 
     fn text_sharing(title: String) -> Sharing {
         Sharing {
@@ -291,7 +334,7 @@ mod tests {
         r#"{"thing":{"id":2,"at_ms":30,"by":"Agent","kind":"Artifact","title":"Choices","target":{"Link":{"url":"https://claude.ai/artifact/abc"}}},"body":null},"#,
         r#"{"thing":{"id":1,"at_ms":20,"by":"App","kind":"Document","title":"PLAN.md","target":{"File":{"path":"/w/PLAN.md"}}},"body":null},"#,
         r#"{"thing":{"id":0,"at_ms":10,"by":"Agent","kind":"Note","title":"Finding","target":{"Text":{"characters":5}}},"body":"Found"}"#,
-        r#"],"next_thing":5}"#,
+        r#"],"next_thing":5,"cleared_ms":null,"cwd":null}"#,
     );
 
     #[test]
@@ -322,20 +365,49 @@ mod tests {
         for index in 0..=KEPT_THINGS {
             board.share(text_sharing(index.to_string()));
         }
-        let shown = board.shown(None);
-        assert_eq!(shown.shared.len(), KEPT_THINGS);
+        let shown = merged_shared(&[(&board, 0)]);
+        assert_eq!(shown.len(), KEPT_THINGS);
+        assert_eq!(shown[0].title, KEPT_THINGS.to_string(), "newest first");
         assert_eq!(
-            shown.shared[0].title,
-            KEPT_THINGS.to_string(),
-            "newest first"
-        );
-        assert_eq!(
-            shown.shared[0].target,
+            shown[0].target,
             SharedTarget::Text { characters: 3 },
             "a text is listed by its length in characters"
         );
         assert_eq!(board.body_of(0), None, "the oldest has gone");
         assert_eq!(board.body_of(1).as_deref(), Some("ééé"));
+    }
+
+    #[test]
+    fn a_thing_shared_in_two_sessions_shows_once_as_the_newer_and_texts_are_never_merged() {
+        let link = || SharedTarget::Link {
+            url: "https://claude.ai/artifact/abc".into(),
+        };
+        let sharing = |title: &str, target: Option<SharedTarget>, at_ms: u64| {
+            let mut sharing = text_sharing(title.to_string());
+            sharing.target = target;
+            sharing.at_ms = at_ms;
+            sharing
+        };
+        let mut a = TerminalBoard::default();
+        a.share(sharing("Link", Some(link()), 10));
+        let earlier_finding = a.share(sharing("Finding", None, 20));
+        let mut b = TerminalBoard::default();
+        b.share(sharing("Link", Some(link()), 30));
+        let later_finding = b.share(sharing("Finding", None, 40));
+
+        let merged = merged_shared(&[(&a, 0), (&b, 1)]);
+        let listed: Vec<(&str, u64)> = merged
+            .iter()
+            .map(|thing| (thing.title.as_str(), thing.id))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Finding", SLOT_SPAN + later_finding.id),
+                ("Link", SLOT_SPAN),
+                ("Finding", earlier_finding.id),
+            ]
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 use taco_agents::{Harness, harness_of};
 use taco_protocol::{Arrangement, Panels, TabGroupId, TerminalId};
 
+use crate::history::{History, SessionKey, Shown};
 use crate::sessions::{AgentSession, AgentSessions};
 use crate::storage::Storage;
 
@@ -31,6 +32,7 @@ pub struct SavedRow {
     pub agent: Option<AgentSession>,
     /// An index into `Saved::tab_groups`.
     pub tab_group: Option<usize>,
+    pub history: Vec<Shown>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +78,11 @@ pub fn saved_text(saved: &Saved) -> String {
             json!({ "harness": agent.harness.0, "sessionId": agent.session_id, "cwd": agent.cwd })
         });
         let id = row.id.as_ref().map(|id| id.0.clone());
-        json!({ "id": id, "directory": row.directory, "agent": agent, "tabGroup": row.tab_group })
+        let history = row.history.iter().map(|shown| {
+            json!({ "harness": shown.session.harness.0, "sessionId": shown.session.session_id, "slot": shown.slot })
+        });
+        let history: Vec<Value> = history.collect();
+        json!({ "id": id, "directory": row.directory, "agent": agent, "tabGroup": row.tab_group, "history": history })
     });
     let rows: Vec<Value> = rows.collect();
     let tab_groups = saved
@@ -98,6 +104,7 @@ pub(crate) fn saved_from(
     arrangement: &Arrangement,
     directories: &BTreeMap<TerminalId, String>,
     sessions: &AgentSessions,
+    histories: &BTreeMap<TerminalId, History>,
     panels: &Panels,
 ) -> Saved {
     // a tab group's index in the file is its place in the list, so the records follow the rows
@@ -114,11 +121,16 @@ pub(crate) fn saved_from(
         if let Some(group) = &row.tab_group {
             tab_group = ordered.iter().position(|known| *known == group);
         }
+        let mut history = Vec::new();
+        if let Some(shown) = histories.get(&row.terminal) {
+            history = shown.shown().to_vec();
+        }
         SavedRow {
             id: Some(row.terminal.clone()),
             directory: directories.get(&row.terminal).cloned(),
             agent: sessions.session_of(&row.terminal).cloned(),
             tab_group,
+            history,
         }
     });
     let tab_groups = ordered.iter().filter_map(|id| {
@@ -225,6 +237,31 @@ fn agent_session_from(value: &Value) -> Option<AgentSession> {
     agent_session_for(harness, value)
 }
 
+fn shown_from(value: &Value) -> Option<Shown> {
+    let record = value.as_object()?;
+    let harness_name = string_in(record, "harness")?;
+    let harness = harness_of(&harness_name)?;
+    let session_id = string_in(record, "sessionId")?;
+    let slot_number = record.get("slot")?.as_u64()?;
+    let slot = u32::try_from(slot_number).ok()?;
+    if !harness.is_session_id(&session_id) {
+        return None;
+    }
+    let session = SessionKey {
+        harness: harness.id(),
+        session_id,
+    };
+    Some(Shown { session, slot })
+}
+
+fn history_in(record: &Map<String, Value>) -> Vec<Shown> {
+    let Some(Value::Array(values)) = record.get("history") else {
+        return Vec::new();
+    };
+    let shown = values.iter().filter_map(shown_from);
+    shown.collect()
+}
+
 fn tab_groups_in(file: &Map<String, Value>) -> Vec<SavedTabGroup> {
     let Some(Value::Array(records)) = file.get("tabGroups") else {
         return Vec::new();
@@ -264,6 +301,7 @@ fn read_rows(file: &Map<String, Value>) -> Option<Saved> {
             directory: string_in(record, "directory"),
             agent,
             tab_group: index_in(record, "tabGroup"),
+            history: history_in(record),
         }
     });
     let rows: Vec<SavedRow> = rows.collect();
@@ -327,8 +365,9 @@ mod tests {
     // value would lose a user's terminals or layout without a word, so the file must read back whole and unchanged.
     const STORED_SAVE: &str = concat!(
         r#"{"version":2,"rows":["#,
-        r#"{"id":"t1","directory":"/w","agent":{"harness":"claude","sessionId":"123e4567-e89b-12d3-a456-426614174000","cwd":"/w/tacos"},"tabGroup":0},"#,
-        r#"{"id":"t2","directory":null,"agent":null,"tabGroup":null}"#,
+        r#"{"id":"t1","directory":"/w","agent":{"harness":"claude","sessionId":"123e4567-e89b-12d3-a456-426614174000","cwd":"/w/tacos"},"tabGroup":0,"#,
+        r#""history":[{"harness":"claude","sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":0},{"harness":"claude","sessionId":"123e4567-e89b-12d3-a456-426614174000","slot":2}]},"#,
+        r#"{"id":"t2","directory":null,"agent":null,"tabGroup":null,"history":[]}"#,
         r#"],"selected":1,"tabGroups":[{"name":"Tacos","collapsed":true}],"panels":{"#,
         r#""Terminals":{"edge":"Left","open":true,"size":210.0},"#,
         r#""AgentActivity":{"edge":"Bottom","open":false,"size":340.5}}}"#,
@@ -338,6 +377,20 @@ mod tests {
     fn a_save_this_build_wrote_reads_back_whole_and_writes_the_same_text() {
         let saved = read_saved(STORED_SAVE).unwrap();
         assert_eq!(saved_text(&saved), STORED_SAVE);
+
+        let t1_history = concat!(
+            r#","history":[{"harness":"claude","sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":0},"#,
+            r#"{"harness":"claude","sessionId":"123e4567-e89b-12d3-a456-426614174000","slot":2}]"#,
+        );
+        let without_t1_history = STORED_SAVE.replace(t1_history, "");
+        let before_histories = without_t1_history.replace(r#","history":[]"#, "");
+        let read = read_saved(&before_histories).unwrap();
+        let mut rows_without_history = saved.clone();
+        for row in &mut rows_without_history.rows {
+            row.history.clear();
+        }
+        assert_eq!(read, rows_without_history, "every row survives");
+
         let on_the_right = STORED_SAVE.replace("Bottom", "Right");
         let saved = read_saved(&on_the_right).unwrap();
         assert_eq!(saved_text(&saved), on_the_right);

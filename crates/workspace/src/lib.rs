@@ -4,6 +4,7 @@ mod activity;
 mod agent_map;
 mod asking;
 mod board;
+mod history;
 mod log;
 mod outbound;
 mod rows;
@@ -16,6 +17,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+pub use history::SessionKey;
 pub use outbound::Outbound;
 pub use storage::{FileStorage, Storage};
 pub use workspace::{Options, Workspace};
