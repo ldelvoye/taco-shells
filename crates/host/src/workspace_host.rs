@@ -357,7 +357,7 @@ mod tests {
         ActivityEvent, ActivityKind, ActivityRequest, HarnessId, HookCall, HookEvent,
         RuntimeCommand, TerminalId, WorkspaceRequest,
     };
-    use taco_workspace::{Options, Storage};
+    use taco_workspace::{Options, SessionKey, Storage};
 
     use super::{RuntimeCommands, SessionRef, WorkspaceHost, new_terminal_id};
     use crate::ports::{WindowOutput, WorkspacePort};
@@ -386,26 +386,27 @@ mod tests {
         fn write_agent_map(&mut self, _text: &str) -> bool {
             true
         }
-        fn read_log(&self, _terminal: &TerminalId) -> Vec<String> {
+        fn read_log(&self, _session: &SessionKey) -> Vec<String> {
             Vec::new()
         }
-        fn append_log(&mut self, _terminal: &TerminalId, _line: &str) -> bool {
+        fn append_log(&mut self, _session: &SessionKey, _line: &str) -> bool {
             true
         }
-        fn rewrite_log(&mut self, _terminal: &TerminalId, _lines: &[String]) -> bool {
+        fn rewrite_log(&mut self, _session: &SessionKey, _lines: &[String]) -> bool {
             true
         }
-        fn delete_log(&mut self, _terminal: &TerminalId) {}
-        fn read_state(&self, _terminal: &TerminalId) -> Option<String> {
+        fn delete_log(&mut self, _session: &SessionKey) {}
+        fn read_state(&self, _session: &SessionKey) -> Option<String> {
             None
         }
-        fn write_state(&mut self, _terminal: &TerminalId, _text: &str) -> bool {
+        fn write_state(&mut self, _session: &SessionKey, _text: &str) -> bool {
             true
         }
-        fn delete_state(&mut self, _terminal: &TerminalId) {}
-        fn activity_terminals(&self) -> Vec<TerminalId> {
+        fn delete_state(&mut self, _session: &SessionKey) {}
+        fn activity_sessions(&self) -> Vec<SessionKey> {
             Vec::new()
         }
+        fn delete_terminal_activity(&mut self) {}
     }
 
     #[test]
@@ -551,26 +552,27 @@ mod tests {
         fn write_agent_map(&mut self, _text: &str) -> bool {
             true
         }
-        fn read_log(&self, _terminal: &TerminalId) -> Vec<String> {
+        fn read_log(&self, _session: &SessionKey) -> Vec<String> {
             Vec::new()
         }
-        fn append_log(&mut self, _terminal: &TerminalId, _line: &str) -> bool {
+        fn append_log(&mut self, _session: &SessionKey, _line: &str) -> bool {
             true
         }
-        fn rewrite_log(&mut self, _terminal: &TerminalId, _lines: &[String]) -> bool {
+        fn rewrite_log(&mut self, _session: &SessionKey, _lines: &[String]) -> bool {
             true
         }
-        fn delete_log(&mut self, _terminal: &TerminalId) {}
-        fn read_state(&self, _terminal: &TerminalId) -> Option<String> {
+        fn delete_log(&mut self, _session: &SessionKey) {}
+        fn read_state(&self, _session: &SessionKey) -> Option<String> {
             None
         }
-        fn write_state(&mut self, _terminal: &TerminalId, _text: &str) -> bool {
+        fn write_state(&mut self, _session: &SessionKey, _text: &str) -> bool {
             true
         }
-        fn delete_state(&mut self, _terminal: &TerminalId) {}
-        fn activity_terminals(&self) -> Vec<TerminalId> {
+        fn delete_state(&mut self, _session: &SessionKey) {}
+        fn activity_sessions(&self) -> Vec<SessionKey> {
             Vec::new()
         }
+        fn delete_terminal_activity(&mut self) {}
     }
 
     #[test]

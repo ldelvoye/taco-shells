@@ -5,15 +5,27 @@ use taco_protocol::{
 };
 
 use super::*;
+use crate::history::SLOT_SPAN;
+
+const OTHER_SESSION: &str = "223e4567-e89b-12d3-a456-426614174000";
 
 fn tool_used(workspace: &mut Workspace, terminal: &str, payload: serde_json::Value) {
+    tool_used_in(workspace, terminal, SESSION, payload);
+}
+
+fn tool_used_in(
+    workspace: &mut Workspace,
+    terminal: &str,
+    session_id: &str,
+    payload: serde_json::Value,
+) -> Vec<Outbound> {
     let call = HookCall::AgentHook {
         harness: claude(),
-        session_id: SESSION.into(),
+        session_id: session_id.into(),
         event: "PostToolUse".into(),
         payload: payload.to_string(),
     };
-    hook(workspace, terminal, call, 0);
+    hook(workspace, terminal, call, 0)
 }
 
 fn ran(workspace: &mut Workspace, terminal: &str, command: &str) {
@@ -22,9 +34,13 @@ fn ran(workspace: &mut Workspace, terminal: &str, command: &str) {
 }
 
 fn noted(workspace: &mut Workspace, terminal: &str, text: &str) {
+    noted_in(workspace, terminal, SESSION, text);
+}
+
+fn noted_in(workspace: &mut Workspace, terminal: &str, session_id: &str, text: &str) {
     let tool = format!("{}{NOTE_TOOL}", activity_tool_prefix());
     let payload = serde_json::json!({ "tool_name": tool, "tool_input": { "text": text } });
-    tool_used(workspace, terminal, payload);
+    tool_used_in(workspace, terminal, session_id, payload);
 }
 
 /// Each entry of a terminal's log as a short line: "step 3 in 2", "note in 2", "note alone", "asked".
@@ -35,8 +51,9 @@ fn stretches(workspace: &mut Workspace, terminal: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_log_belongs_to_its_terminal_across_sessions_and_only_the_watched_one_is_streamed() {
-    let mut workspace = workspace();
+fn a_terminal_shows_its_sessions_in_order_and_only_the_watched_one_is_streamed() {
+    let disk = Disk::default();
+    let (mut workspace, _) = launched(&disk);
     ask(
         &mut workspace,
         WorkspaceRequest::OpenTerminal { file: None },
@@ -44,20 +61,28 @@ fn a_log_belongs_to_its_terminal_across_sessions_and_only_the_watched_one_is_str
 
     prompted(&mut workspace, "t1", SESSION, None, "first");
     // a /clear, a compaction or a new agent in the same terminal starts another session
-    let other_session = "223e4567-e89b-12d3-a456-426614174000";
-    prompted(&mut workspace, "t1", other_session, None, "second");
+    prompted(&mut workspace, "t1", OTHER_SESSION, None, "second");
     assert_eq!(logged(&mut workspace, "t1"), vec!["first", "second"]);
 
-    let streamed = prompted(&mut workspace, "t1", other_session, None, "third");
+    let streamed = prompted(&mut workspace, "t1", OTHER_SESSION, None, "third");
     let appended = activity(&streamed);
-    assert!(matches!(&appended[..], [ActivityEvent::Appended { entry, .. }] if entry.seq == 2));
-    let unwatched = prompted(&mut workspace, "t2", SESSION, None, "elsewhere");
+    assert!(
+        matches!(&appended[..], [ActivityEvent::Appended { entry, .. }] if entry.seq == SLOT_SPAN + 1)
+    );
+    let own_log = disk.read_log(&key(SESSION));
+    let other_log = disk.read_log(&key(OTHER_SESSION));
+    assert_eq!((own_log.len(), other_log.len()), (1, 2));
+    assert!(own_log[0].contains("first"));
+    assert!(other_log[0].contains("second") && other_log[1].contains("third"));
+
+    let elsewhere = "323e4567-e89b-12d3-a456-426614174000";
+    let unwatched = prompted(&mut workspace, "t2", elsewhere, None, "elsewhere");
     assert!(activity(&unwatched).is_empty());
     assert_eq!(logged(&mut workspace, "t2"), vec!["elsewhere"]);
 
     let nothing = ActivityRequest::Watch { terminal: None };
     assert!(workspace.activity(nothing).is_empty());
-    let quiet = prompted(&mut workspace, "t2", SESSION, None, "fourth");
+    let quiet = prompted(&mut workspace, "t2", elsewhere, None, "fourth");
     assert!(
         activity(&quiet).is_empty(),
         "nothing is streamed once no terminal is watched"
@@ -106,7 +131,7 @@ fn a_log_file_stays_small_and_a_failed_write_is_made_good_by_the_next_one() {
     let disk = Disk::default();
     let mut workspace = Workspace::new(options_on(&disk, 0));
     workspace.start(0);
-    let lines = |disk: &Disk| disk.read_log(&id("t1")).len();
+    let lines = |disk: &Disk| disk.read_log(&key(SESSION)).len();
 
     for index in 0..crate::log::REWRITE_AT_LINES {
         prompted(&mut workspace, "t1", SESSION, None, &index.to_string());
@@ -121,7 +146,7 @@ fn a_log_file_stays_small_and_a_failed_write_is_made_good_by_the_next_one() {
     prompted(&mut workspace, "t1", SESSION, None, "lost on the disk");
     disk.fail(false);
     prompted(&mut workspace, "t1", SESSION, None, "after");
-    let on_disk = disk.read_log(&id("t1"));
+    let on_disk = disk.read_log(&key(SESSION));
     assert_eq!(on_disk.len(), crate::log::KEPT_ENTRIES);
     assert!(on_disk[on_disk.len() - 2].contains("lost on the disk"));
 }
@@ -173,7 +198,7 @@ The route is up.
 fn the_now_line_shows_for_its_own_session_and_through_a_compaction() {
     let disk = Disk::default();
     let mut unreadable = disk.clone();
-    unreadable.write_state(&id("t1"), "not json");
+    unreadable.write_state(&key(SESSION), "not json");
     let mut workspace = Workspace::new(options_on(&disk, 0));
     workspace.start(0);
     ask(
@@ -202,8 +227,9 @@ fn the_now_line_shows_for_its_own_session_and_through_a_compaction() {
         now_lines(&again).is_empty(),
         "the same line again sends nothing"
     );
-    session_starts(&mut workspace, "t2", SESSION);
-    let unwatched = now_set(&mut workspace, "t2", "Elsewhere");
+    let elsewhere = "323e4567-e89b-12d3-a456-426614174000";
+    session_starts(&mut workspace, "t2", elsewhere);
+    let unwatched = now_set_in(&mut workspace, "t2", elsewhere, "Elsewhere");
     assert!(
         activity(&unwatched).is_empty(),
         "only the watched terminal's board goes out"
@@ -211,7 +237,7 @@ fn the_now_line_shows_for_its_own_session_and_through_a_compaction() {
     let compacted = session_starts(&mut workspace, "t1", SESSION);
     assert!(now_lines(&compacted).is_empty(), "a compaction keeps it");
 
-    let cleared = session_starts(&mut workspace, "t1", "223e4567-e89b-12d3-a456-426614174000");
+    let cleared = session_starts(&mut workspace, "t1", OTHER_SESSION);
     assert_eq!(now_lines(&cleared), vec![None], "a new session hides it");
 }
 
@@ -343,7 +369,12 @@ fn the_app_adds_what_the_agent_opened_or_wrote_and_shows_a_pull_requests_state_o
 #[test]
 fn a_compacted_session_gets_its_now_line_and_its_own_notes_back_and_nothing_else_gets_any() {
     let mut workspace = workspace();
-    noted(&mut workspace, "t1", "From the session before");
+    noted_in(
+        &mut workspace,
+        "t1",
+        OTHER_SESSION,
+        "From the session before",
+    );
     session_starts(&mut workspace, "t1", SESSION);
     let (context, _) = workspace.session_context(&id("t1"), &claude(), SESSION, "startup", 0);
     assert_eq!(context, None, "a new session is handed nothing");
@@ -425,36 +456,106 @@ fn a_stop_after_real_work_with_no_note_is_asked_for_one_once_per_stretch() {
 }
 
 #[test]
-fn a_log_whose_terminal_is_gone_at_launch_is_removed_once_the_restore_has_succeeded() {
+fn a_session_resumed_in_a_new_terminal_shows_its_earlier_entries_and_shared_things() {
     let disk = Disk::default();
-    let mut workspace = Workspace::new(options_on(&disk, 0));
-    workspace.start(0);
-    prompted(&mut workspace, "t1", SESSION, None, "open");
-    workspace.flush(1_000);
-    let mut stray = disk.clone();
-    stray.append_log(&id("closed-while-crashing"), "{}");
-    stray.write_state(&id("closed-while-crashing"), "{}");
-    stray.write_state(&id("only-a-state-file"), "{}");
-
-    let unreadable = Disk::holding("not a save");
-    let mut kept = unreadable.clone();
-    kept.append_log(&id("t9"), "{}");
-    launched(&unreadable);
-    assert!(
-        unreadable.activity_terminals().contains(&id("t9")),
-        "no restore, so nothing is known to be gone"
+    let (mut workspace, _) = launched(&disk);
+    ask(
+        &mut workspace,
+        WorkspaceRequest::OpenTerminal { file: None },
     );
+    workspace.session_context(&id("t1"), &claude(), SESSION, "startup", 0);
+    session_starts(&mut workspace, "t1", SESSION);
+    prompted(&mut workspace, "t1", SESSION, None, "early");
+    noted(&mut workspace, "t1", "found it");
+    let link = serde_json::json!({ "kind": "artifact", "title": "Choices", "target": "https://claude.ai/artifact/abc" });
+    shared_by_agent(&mut workspace, link);
+    exited(&mut workspace, "t1");
+    assert!(!disk.read_log(&key(SESSION)).is_empty());
+    assert!(disk.read_state(&key(SESSION)).is_some());
 
+    let watch = ActivityRequest::Watch {
+        terminal: Some(id("t2")),
+    };
+    workspace.activity(watch);
+    let resumed = session_starts(&mut workspace, "t2", SESSION);
+    workspace.session_context(&id("t2"), &claude(), SESSION, "resume", 0);
+    let loaded = activity(&resumed)
+        .into_iter()
+        .find_map(|event| match event {
+            ActivityEvent::Loaded { entries, board, .. } => Some((entries, board)),
+            _ => None,
+        });
+    let (entries, board) = loaded.expect("the start loads t2 again");
+    let lines: Vec<String> = entries.into_iter().map(stretch_line).collect();
+    assert!(lines.contains(&"asked".to_string()), "{lines:?}");
+    assert!(lines.contains(&"note alone".to_string()), "{lines:?}");
+    let titles: Vec<String> = board.shared.into_iter().map(|thing| thing.title).collect();
+    assert_eq!(titles, ["Choices"]);
+    let shown = logged(&mut workspace, "t2");
+    assert_eq!(
+        shown.last().map(String::as_str),
+        Some("SessionStarted { source: Resumed }")
+    );
+}
+
+#[test]
+fn a_clear_marks_the_session_before_it_and_resuming_that_session_lifts_the_mark() {
+    let disk = Disk::default();
+    let (mut workspace, _) = launched(&disk);
+    workspace.session_context(&id("t1"), &claude(), SESSION, "startup", 100);
+    workspace.session_context(&id("t1"), &claude(), OTHER_SESSION, "clear", 200);
+    let cleared = disk.read_state(&key(SESSION)).unwrap();
+    assert!(cleared.contains(r#""cleared_ms":200"#), "{cleared}");
+    let after_the_clear = disk.read_state(&key(OTHER_SESSION));
+    assert!(!after_the_clear.is_some_and(|text| text.contains(r#""cleared_ms":200"#)));
+
+    workspace.session_context(&id("t1"), &claude(), SESSION, "resume", 300);
+    let resumed = disk.read_state(&key(SESSION)).unwrap();
+    assert!(resumed.contains(r#""cleared_ms":null"#), "{resumed}");
+    let lines = stretches(&mut workspace, "t1");
+    assert_eq!(
+        lines,
+        [
+            "SessionStarted { source: Cleared }",
+            "SessionStarted { source: New }",
+            "SessionStarted { source: Resumed }"
+        ]
+    );
+}
+
+#[test]
+fn a_relaunch_shows_each_terminal_the_same_sessions() {
+    let disk = Disk::default();
+    let (mut workspace, _) = launched(&disk);
+    prompted(&mut workspace, "t1", SESSION, None, "first");
+    prompted(&mut workspace, "t1", OTHER_SESSION, None, "second");
+    workspace.flush(1_000);
+
+    let (mut reopened, _) = launched(&disk);
+    assert_eq!(logged(&mut reopened, "t1"), vec!["first", "second"]);
+}
+
+#[test]
+fn closing_a_terminal_and_relaunching_delete_no_session_log_and_old_terminal_files_go() {
+    let disk = Disk::default();
+    let (mut workspace, _) = launched(&disk);
+    prompted(&mut workspace, "t1", SESSION, None, "kept");
+    disk.terminal_files.lock().unwrap().push("t1.jsonl".into());
+    let holds_the_session = |disk: &Disk| disk.activity_sessions().contains(&key(SESSION));
+
+    exited(&mut workspace, "t1");
+    assert!(holds_the_session(&disk));
+    workspace.flush(1_000);
     launched(&disk);
-    assert_eq!(disk.activity_terminals(), vec![id("t1")]);
+    assert!(holds_the_session(&disk));
+    assert!(disk.terminal_files.lock().unwrap().is_empty());
 
-    // with the restore turned off, no earlier terminal can come back, so none keeps its log
     let mut fresh = Workspace::new(Options {
         restore_on_launch: false,
         ..options_on(&disk, 100)
     });
     fresh.start(0);
-    assert!(disk.activity_terminals().is_empty());
+    assert!(holds_the_session(&disk));
 }
 
 fn agent_hook(

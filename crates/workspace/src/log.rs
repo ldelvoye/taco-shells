@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
 
 use taco_agents::StepContext;
-use taco_protocol::{ActivityEntry, ActivityKind, Author, Peer, StartSource, Step};
+use taco_protocol::{ActivityEntry, ActivityKind, Author, Peer, Step};
 
-/// How many entries other than steps a terminal's log keeps; older ones go as new ones come.
+/// How many entries other than steps a session's log keeps; older ones go as new ones come.
 pub const KEPT_ENTRIES: usize = 1_000;
 /// How many steps it keeps, counted apart so a long run of steps never pushes the agent's notes out.
 pub const KEPT_STEPS: usize = 2_000;
@@ -14,7 +14,7 @@ pub const REWRITE_AT_LINES: usize = 2 * (KEPT_ENTRIES + KEPT_STEPS);
 // How many turns' last stretches a subagent's late step can still find.
 const TURNS_REMEMBERED: usize = 8;
 
-/// One terminal's Agent Activity, oldest first.
+/// One agent session's Agent Activity, oldest first.
 #[derive(Debug, Default)]
 pub struct Log {
     entries: VecDeque<ActivityEntry>,
@@ -27,8 +27,6 @@ pub struct Log {
     open_stretch: Option<u64>,
     /// The `prompt_id` of the agent's current turn; a message that arrives during the turn carries the same one.
     turn: Option<String>,
-    /// The agent session the open stretch and the turn belong to.
-    session: Option<String>,
     /// The last stretch of each of the newest turns, oldest first, for a subagent's step that arrives late.
     turn_stretches: VecDeque<(String, u64)>,
 }
@@ -219,19 +217,6 @@ impl Log {
         }
     }
 
-    /// An agent session starting in the terminal. A new session ends the open stretch with no note, and the turn with it;
-    /// the same session starting again, as after a compaction, carries on with both.
-    pub fn session_started(&mut self, session_id: &str) {
-        let same_session = self.session.as_deref() == Some(session_id);
-        if same_session {
-            return;
-        }
-        self.session = Some(session_id.to_string());
-        self.open_stretch = None;
-        self.turn = None;
-        self.turn_stretches.clear();
-    }
-
     /// A new entry at the end, numbered after every earlier one.
     pub fn append(&mut self, author: Author, kind: ActivityKind, at_ms: u64) -> ActivityEntry {
         let entry = ActivityEntry {
@@ -269,17 +254,18 @@ impl Log {
         }
     }
 
-    fn page_ending_at(&self, end: usize) -> Page {
-        let start = end.saturating_sub(PAGE);
+    /// The newest `limit` entries numbered below `before`, or the newest of all, oldest first.
+    pub fn before(&self, before: Option<u64>, limit: usize) -> Page {
+        let end = match before {
+            Some(before) => self.entries.partition_point(|entry| entry.seq < before),
+            None => self.entries.len(),
+        };
+        let start = end.saturating_sub(limit);
         let entries = self.entries.range(start..end).cloned();
         Page {
             entries: entries.collect(),
             complete: start == 0,
         }
-    }
-
-    pub fn newest(&self) -> Page {
-        self.page_ending_at(self.entries.len())
     }
 
     /// The steps of the open stretch, oldest first: the work since the agent's last note in this turn.
@@ -294,26 +280,19 @@ impl Log {
         steps.collect()
     }
 
-    /// The notes of the session now running, newest first: those since a new or cleared start. A resume or a
-    /// compaction carries the same conversation on, so it does not end them.
-    pub fn session_notes_newest_first(&self) -> Vec<&str> {
+    /// The notes of the session, newest first.
+    pub fn notes_newest_first(&self) -> Vec<&str> {
         let mut notes = Vec::new();
         for entry in self.entries.iter().rev() {
-            match &entry.kind {
-                ActivityKind::Note { text, .. } => notes.push(text.as_str()),
-                ActivityKind::SessionStarted {
-                    source: StartSource::New | StartSource::Cleared,
-                } => break,
-                _ => {}
+            if let ActivityKind::Note { text, .. } = &entry.kind {
+                notes.push(text.as_str());
             }
         }
         notes
     }
 
-    /// The page just before the entry numbered `before`.
-    pub fn older_than(&self, before: u64) -> Page {
-        let end = self.entries.partition_point(|entry| entry.seq < before);
-        self.page_ending_at(end)
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 
@@ -404,7 +383,7 @@ mod tests {
 
         let last = appended as u64 - 1;
         let first_kept = appended as u64 - KEPT_ENTRIES as u64;
-        let newest = log.newest();
+        let newest = log.before(None, PAGE);
         let newest_last = newest.entries.last().unwrap().seq;
         assert_eq!(
             (newest.entries.len(), newest.complete, newest_last),
@@ -413,7 +392,7 @@ mod tests {
         let mut before = newest.entries[0].seq;
         let mut pages = 1;
         loop {
-            let older = log.older_than(before);
+            let older = log.before(Some(before), PAGE);
             pages += 1;
             before = older.entries[0].seq;
             if older.complete {
@@ -421,7 +400,8 @@ mod tests {
             }
         }
         assert_eq!((pages, before), (KEPT_ENTRIES / PAGE, first_kept));
-        let one_past_a_page = log.older_than(first_kept + PAGE as u64 + 1);
+        let past_a_page = first_kept + PAGE as u64 + 1;
+        let one_past_a_page = log.before(Some(past_a_page), PAGE);
         assert!(!one_past_a_page.complete);
 
         // a failed write leaves the file behind, so the next one replaces it whole
@@ -531,28 +511,20 @@ mod tests {
     }
 
     #[test]
-    fn a_note_takes_the_steps_since_the_last_one_and_a_new_turn_or_session_leaves_them_unnoted() {
+    fn a_note_takes_the_steps_since_the_last_one_and_a_new_turn_leaves_them_unnoted() {
         let mut log = Log::default();
         let own = StepContext::default();
-        log.session_started("s1");
         log.append_prompt("Find the bug".into(), turn("turn-a"), 0);
         log.append_step(ran("cargo test"), &own, 0);
         // a message from another agent mid-turn carries the turn's id and leaves the stretch open
         log.append_prompt("Also check the logo".into(), turn("turn-a"), 0);
         log.append_step(ran("cargo clippy"), &own, 0);
-        // a compaction starts the same session again, mid-turn
-        log.session_started("s1");
         log.append_step(ran("cargo build"), &own, 0);
         log.append_note("Found it".into(), 0);
         log.append_note("Nothing more to do".into(), 0);
         log.append_step(ran("git status"), &own, 0);
         log.append_prompt("Next".into(), turn("turn-b"), 0);
         log.append_step(ran("ls"), &own, 0);
-        log.session_started("s2");
-        log.append_step(ran("pwd"), &own, 0);
-        // a new session starts its own turns, even one whose id repeats the last session's
-        log.append_prompt("Again".into(), turn("turn-b"), 0);
-        log.append_step(ran("date"), &own, 0);
         log.append_prompt("No turn id".into(), None, 0);
         log.append_step(ran("whoami"), &own, 0);
         log.append_prompt("Still no turn id".into(), None, 0);
@@ -569,13 +541,10 @@ mod tests {
             "step 7 in 7",
             "asked",
             "step 9 in 9",
-            "step 10 in 10",
             "asked",
-            "step 12 in 12",
+            "step 11 in 11",
             "asked",
-            "step 14 in 14",
-            "asked",
-            "step 16 in 16",
+            "step 13 in 13",
         ];
         assert_eq!(stretches(&log), expected);
     }

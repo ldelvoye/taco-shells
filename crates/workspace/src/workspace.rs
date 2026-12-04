@@ -15,6 +15,7 @@ use taco_rules::{
 
 use crate::activity::Activity;
 use crate::agent_map::{AgentMaps, Change};
+use crate::history::{History, SessionKey};
 use crate::outbound::Outbound;
 use crate::rows::{
     AgentRows, Signalled, apply_idle_title, apply_on_screen, apply_question, apply_signal,
@@ -87,6 +88,13 @@ fn refused() -> (bool, Option<TabGroupId>) {
     (false, None)
 }
 
+fn session_key(harness: &HarnessId, session_id: &str) -> SessionKey {
+    SessionKey {
+        harness: harness.clone(),
+        session_id: session_id.to_string(),
+    }
+}
+
 fn requested_terminal(request: &ActivityRequest) -> Option<&TerminalId> {
     match request {
         ActivityRequest::Watch { terminal } => terminal.as_ref(),
@@ -126,6 +134,7 @@ impl Workspace {
         let mut out = Vec::new();
         let saved_map = self.options.storage.read_agent_map();
         self.agent_map = AgentMaps::from_saved(saved_map.as_deref());
+        self.options.storage.delete_terminal_activity();
         let mut saved = None;
         if self.options.restore_on_launch
             && let Some(text) = self.options.storage.read_save()
@@ -139,10 +148,9 @@ impl Workspace {
         if !restored {
             self.open_fresh(None, &mut out);
         }
-        // a failed restore deletes no log, since its save was kept aside and can be put back
+        // a failed restore drops no agent, since its save was kept aside and can be put back
         let rows_are_known = restored || !self.options.restore_on_launch;
         if rows_are_known {
-            self.drop_orphan_logs();
             self.drop_orphan_agents();
         }
         self.finish(now_ms, &mut out);
@@ -270,10 +278,11 @@ impl Workspace {
             return (None, out);
         };
         let started = known.start_source(source);
+        let session = session_key(harness, session_id);
         let storage = self.options.storage.as_mut();
         let context = self
             .activity
-            .session_context(storage, terminal, session_id, started, now_ms, &mut out);
+            .session_context(storage, terminal, &session, started, now_ms, &mut out);
         (context, out)
     }
 
@@ -289,9 +298,10 @@ impl Workspace {
             return None;
         }
         let directory = self.session_directory(terminal);
+        let session = session_key(harness, session_id);
         let storage = self.options.storage.as_ref();
         self.activity
-            .stop_nudge(storage, terminal, directory.as_deref())
+            .stop_nudge(storage, &session, directory.as_deref())
     }
 
     /// The log's record that the app asked the agent for a note, which leaves the stretch for that note.
@@ -306,9 +316,10 @@ impl Workspace {
         if !self.may_ask(terminal, harness, session_id) {
             return out;
         }
+        let session = session_key(harness, session_id);
         let storage = self.options.storage.as_mut();
         self.activity
-            .asked_for_note(storage, terminal, now_ms, &mut out);
+            .asked_for_note(storage, terminal, &session, now_ms, &mut out);
         out
     }
 
@@ -334,9 +345,10 @@ impl Workspace {
         Some(session.cwd.clone())
     }
 
-    fn current_session(&self, terminal: &TerminalId) -> Option<String> {
+    fn current_session(&self, terminal: &TerminalId) -> Option<SessionKey> {
         let session = self.sessions.session_of(terminal)?;
-        Some(session.session_id.clone())
+        let key = session_key(&session.harness, &session.session_id);
+        Some(key)
     }
 
     /// What the window asks of Agent Activity: the terminal it shows, and older entries of it.
@@ -349,7 +361,7 @@ impl Workspace {
         }
         let storage = self.options.storage.as_ref();
         self.activity
-            .request(storage, request, held, current_session.as_deref())
+            .request(storage, request, held, current_session.as_ref())
     }
 
     /// Closes every terminal and tells the window why; the save is frozen first.
@@ -565,9 +577,7 @@ impl Workspace {
     }
 
     fn terminal_exited(&mut self, terminal: &TerminalId, out: &mut Vec<Outbound>) {
-        let storage = self.options.storage.as_mut();
-        self.activity
-            .terminal_exited(storage, terminal, self.frozen);
+        self.activity.terminal_exited(terminal);
         if !self.frozen {
             let change = self.agent_map.terminal_closed(terminal);
             self.publish_agent_map(change, out);
@@ -646,24 +656,26 @@ impl Workspace {
                 cwd,
                 has_conversation,
             } => {
+                let key = session_key(&harness, &session_id);
                 let session = AgentSession {
                     harness: harness.clone(),
                     session_id: session_id.clone(),
-                    cwd,
+                    cwd: cwd.clone(),
                 };
                 let session_before = self.current_session(terminal);
                 let storage = self.options.storage.as_ref();
                 let shown_before =
                     self.activity
-                        .watched_board(storage, terminal, session_before.as_deref());
+                        .watched_board(storage, terminal, session_before.as_ref());
                 self.sessions.record_start(terminal, session);
                 let session_after = self.current_session(terminal);
-                let storage = self.options.storage.as_ref();
+                let storage = self.options.storage.as_mut();
                 self.activity.agent_started(
                     storage,
                     terminal,
-                    &session_id,
-                    session_after.as_deref(),
+                    &key,
+                    &cwd,
+                    session_after.as_ref(),
                     shown_before,
                     out,
                 );
@@ -672,7 +684,7 @@ impl Workspace {
                     signal = AgentSignal::Resume;
                 }
                 self.signal(terminal, &harness, &session_id, signal, now_ms);
-                let replaced = session_before.is_some_and(|before| before != session_id.as_str());
+                let replaced = session_before.is_some_and(|before| before.session_id != session_id);
                 if !replaced {
                     return Change::None;
                 }
@@ -707,6 +719,7 @@ impl Workspace {
                     apply_question(&mut self.rows, terminal, &session_id, question);
                 }
                 let reads = agent.entries_of(&event, &payload);
+                let key = session_key(&harness, &session_id);
                 let current_session = self.current_session(terminal);
                 let mut change = Change::None;
                 for read in reads {
@@ -716,8 +729,8 @@ impl Workspace {
                     let logged = self.activity.read_into_activity(
                         storage,
                         terminal,
-                        &session_id,
-                        current_session.as_deref(),
+                        &key,
+                        current_session.as_ref(),
                         read,
                         now_ms,
                     );
@@ -726,12 +739,6 @@ impl Workspace {
                 change
             }
         }
-    }
-
-    fn drop_orphan_logs(&mut self) {
-        let held = self.open_terminals();
-        let storage = self.options.storage.as_mut();
-        self.activity.drop_orphan_logs(storage, &held);
     }
 
     fn drop_orphan_agents(&mut self) {
@@ -781,7 +788,14 @@ impl Workspace {
     /// The save as the state now is, or none before the first terminal.
     fn saved_now(&self) -> Option<Saved> {
         let arrangement = self.arrangement.as_ref()?;
-        let saved = saved_from(arrangement, &self.directories, &self.sessions, &self.panels);
+        let histories = self.activity.histories();
+        let saved = saved_from(
+            arrangement,
+            &self.directories,
+            &self.sessions,
+            histories,
+            &self.panels,
+        );
         Some(saved)
     }
 
@@ -828,6 +842,8 @@ impl Workspace {
                 title: String::new(),
                 tab_group,
             });
+            let history = History::from_shown(saved_row.history);
+            self.activity.restore_history(&terminal, history);
             let shell =
                 self.restored_shell(&terminal, saved_row.directory, saved_row.agent, now_ms);
             starts.push((terminal, shell));

@@ -3,8 +3,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use taco_protocol::TerminalId;
+use taco_protocol::HarnessId;
 
+use crate::history::SessionKey;
 use crate::save::{SAVE_VERSION, read_saved, version_of};
 
 const SAVE_FILE: &str = "workspace.json";
@@ -13,7 +14,7 @@ const AGENT_MAP_FILE: &str = "agent-map.json";
 const AGENT_MAP_TEMPORARY_FILE: &str = "agent-map.json.tmp";
 /// Where a save this build cannot read, such as one from a newer build, is kept when it is replaced.
 pub const UNREADABLE_COPY_FILE: &str = "workspace.unreadable.json";
-/// The folder of the config directory that holds one Agent Activity log per terminal.
+/// The folder of the config directory that holds one Agent Activity log per agent session.
 pub const ACTIVITY_DIRECTORY: &str = "activity";
 const LOG_SUFFIX: &str = ".jsonl";
 const LOG_TEMPORARY_EXTENSION: &str = "jsonl.tmp";
@@ -31,20 +32,22 @@ pub trait Storage: Send {
     fn read_save(&self) -> Option<String>;
     /// Replaces the save file, and says whether it did; the workspace tries a failed save again.
     fn write_save(&mut self, text: &str) -> bool;
-    /// The lines of a terminal's activity log, oldest first; empty when it has no log.
-    fn read_log(&self, terminal: &TerminalId) -> Vec<String>;
-    /// Adds a line to a terminal's log, and says whether it did; the workspace rewrites a log whose append failed.
-    fn append_log(&mut self, terminal: &TerminalId, line: &str) -> bool;
-    /// Replaces a terminal's log with these lines, and says whether it did.
-    fn rewrite_log(&mut self, terminal: &TerminalId, lines: &[String]) -> bool;
-    fn delete_log(&mut self, terminal: &TerminalId);
-    /// The text of a terminal's activity state file, which holds its now line and Shared, or none when it has none.
-    fn read_state(&self, terminal: &TerminalId) -> Option<String>;
-    /// Replaces a terminal's state file, and says whether it did.
-    fn write_state(&mut self, terminal: &TerminalId, text: &str) -> bool;
-    fn delete_state(&mut self, terminal: &TerminalId);
-    /// Every terminal that has a log or a state file.
-    fn activity_terminals(&self) -> Vec<TerminalId>;
+    /// The lines of a session's activity log, oldest first; empty when it has no log.
+    fn read_log(&self, session: &SessionKey) -> Vec<String>;
+    /// Adds a line to a session's log, and says whether it did; the workspace rewrites a log whose append failed.
+    fn append_log(&mut self, session: &SessionKey, line: &str) -> bool;
+    /// Replaces a session's log with these lines, and says whether it did.
+    fn rewrite_log(&mut self, session: &SessionKey, lines: &[String]) -> bool;
+    fn delete_log(&mut self, session: &SessionKey);
+    /// The text of a session's activity state file, which holds its now line and Shared, or none when it has none.
+    fn read_state(&self, session: &SessionKey) -> Option<String>;
+    /// Replaces a session's state file, and says whether it did.
+    fn write_state(&mut self, session: &SessionKey, text: &str) -> bool;
+    fn delete_state(&mut self, session: &SessionKey);
+    /// Every session that has a log or a state file.
+    fn activity_sessions(&self) -> Vec<SessionKey>;
+    /// Deletes the activity files of builds that kept one log per terminal.
+    fn delete_terminal_activity(&mut self);
     /// The agent map file's text, or none when there is none to read.
     fn read_agent_map(&self) -> Option<String>;
     /// Replaces the agent map file, and says whether it did.
@@ -56,16 +59,11 @@ pub struct FileStorage {
     directory: PathBuf,
 }
 
-/// A terminal's activity file name with this suffix, or none for an id that is unsafe as a file name.
-fn activity_file_name(terminal: &TerminalId, suffix: &str) -> Option<String> {
-    let TerminalId(id) = terminal;
-    let safe = id
+fn is_safe_name(name: &str) -> bool {
+    let safe = name
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_');
-    if id.is_empty() || !safe {
-        return None;
-    }
-    Some(format!("{id}{suffix}"))
+    !name.is_empty() && safe
 }
 
 fn replace_privately(path: &Path, temporary: &Path, text: &str) -> bool {
@@ -134,23 +132,53 @@ fn copy_for(replaced: &[u8]) -> Option<&'static str> {
     Some(UNREADABLE_COPY_FILE)
 }
 
+fn create_folder_of(path: &Path) {
+    if let Some(folder) = path.parent() {
+        let _ = create_private_folder(folder);
+    }
+}
+
+fn sessions_in(harness_folder: &Path, harness: &str, sessions: &mut BTreeSet<SessionKey>) {
+    let Ok(entries) = fs::read_dir(harness_folder) else {
+        return;
+    };
+    let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+    for name in names {
+        for suffix in ACTIVITY_SUFFIXES {
+            if let Some(session_id) = name.strip_suffix(suffix) {
+                let session = SessionKey {
+                    harness: HarnessId(harness.to_string()),
+                    session_id: session_id.to_string(),
+                };
+                sessions.insert(session);
+            }
+        }
+    }
+}
+
 impl FileStorage {
     pub fn new(directory: PathBuf) -> Self {
         FileStorage { directory }
     }
 
-    fn activity_path(&self, terminal: &TerminalId, suffix: &str) -> Option<PathBuf> {
-        let name = activity_file_name(terminal, suffix)?;
+    fn activity_path(&self, session: &SessionKey, suffix: &str) -> Option<PathBuf> {
+        let HarnessId(harness) = &session.harness;
+        let session_id = &session.session_id;
+        if !is_safe_name(harness) || !is_safe_name(session_id) {
+            return None;
+        }
         let folder = self.directory.join(ACTIVITY_DIRECTORY);
-        Some(folder.join(name))
+        let harness_folder = folder.join(harness);
+        let name = format!("{session_id}{suffix}");
+        Some(harness_folder.join(name))
     }
 
-    fn log_path(&self, terminal: &TerminalId) -> Option<PathBuf> {
-        self.activity_path(terminal, LOG_SUFFIX)
+    fn log_path(&self, session: &SessionKey) -> Option<PathBuf> {
+        self.activity_path(session, LOG_SUFFIX)
     }
 
-    fn state_path(&self, terminal: &TerminalId) -> Option<PathBuf> {
-        self.activity_path(terminal, STATE_SUFFIX)
+    fn state_path(&self, session: &SessionKey) -> Option<PathBuf> {
+        self.activity_path(session, STATE_SUFFIX)
     }
 }
 
@@ -177,8 +205,8 @@ impl Storage for FileStorage {
     }
 
     // Read as bytes, so a crash that cut a character in half costs that line and not the whole log.
-    fn read_log(&self, terminal: &TerminalId) -> Vec<String> {
-        let Some(path) = self.log_path(terminal) else {
+    fn read_log(&self, session: &SessionKey) -> Vec<String> {
+        let Some(path) = self.log_path(session) else {
             return Vec::new();
         };
         let Ok(bytes) = fs::read(path) else {
@@ -190,16 +218,15 @@ impl Storage for FileStorage {
         kept.collect()
     }
 
-    fn append_log(&mut self, terminal: &TerminalId, line: &str) -> bool {
-        let Some(path) = self.log_path(terminal) else {
+    fn append_log(&mut self, session: &SessionKey, line: &str) -> bool {
+        let Some(path) = self.log_path(session) else {
             return false;
         };
         let mut appending = private_file();
         appending.create(true).append(true);
         let mut opened = appending.open(&path);
         if opened.is_err() {
-            let folder = self.directory.join(ACTIVITY_DIRECTORY);
-            let _ = create_private_folder(&folder);
+            create_folder_of(&path);
             opened = appending.open(&path);
         }
         let Ok(mut file) = opened else {
@@ -215,12 +242,11 @@ impl Storage for FileStorage {
         file.write_all(separated.as_bytes()).is_ok()
     }
 
-    fn rewrite_log(&mut self, terminal: &TerminalId, lines: &[String]) -> bool {
-        let Some(path) = self.log_path(terminal) else {
+    fn rewrite_log(&mut self, session: &SessionKey, lines: &[String]) -> bool {
+        let Some(path) = self.log_path(session) else {
             return false;
         };
-        let folder = self.directory.join(ACTIVITY_DIRECTORY);
-        let _ = create_private_folder(&folder);
+        create_folder_of(&path);
         let temporary = path.with_extension(LOG_TEMPORARY_EXTENSION);
         let mut text = String::new();
         for line in lines {
@@ -230,48 +256,64 @@ impl Storage for FileStorage {
         replace_privately(&path, &temporary, &text)
     }
 
-    fn delete_log(&mut self, terminal: &TerminalId) {
-        if let Some(path) = self.log_path(terminal) {
+    fn delete_log(&mut self, session: &SessionKey) {
+        if let Some(path) = self.log_path(session) {
             let _ = fs::remove_file(path);
         }
     }
 
-    fn read_state(&self, terminal: &TerminalId) -> Option<String> {
-        let path = self.state_path(terminal)?;
+    fn read_state(&self, session: &SessionKey) -> Option<String> {
+        let path = self.state_path(session)?;
         fs::read_to_string(path).ok()
     }
 
-    fn write_state(&mut self, terminal: &TerminalId, text: &str) -> bool {
-        let Some(path) = self.state_path(terminal) else {
+    fn write_state(&mut self, session: &SessionKey, text: &str) -> bool {
+        let Some(path) = self.state_path(session) else {
             return false;
         };
-        let folder = self.directory.join(ACTIVITY_DIRECTORY);
-        let _ = create_private_folder(&folder);
+        create_folder_of(&path);
         let temporary = path.with_extension(STATE_TEMPORARY_EXTENSION);
         replace_privately(&path, &temporary, text)
     }
 
-    fn delete_state(&mut self, terminal: &TerminalId) {
-        if let Some(path) = self.state_path(terminal) {
+    fn delete_state(&mut self, session: &SessionKey) {
+        if let Some(path) = self.state_path(session) {
             let _ = fs::remove_file(path);
         }
     }
 
-    fn activity_terminals(&self) -> Vec<TerminalId> {
+    fn activity_sessions(&self) -> Vec<SessionKey> {
         let folder = self.directory.join(ACTIVITY_DIRECTORY);
         let Ok(entries) = fs::read_dir(folder) else {
             return Vec::new();
         };
-        let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
-        let mut terminals = BTreeSet::new();
-        for name in names {
-            for suffix in ACTIVITY_SUFFIXES {
-                if let Some(id) = name.strip_suffix(suffix) {
-                    terminals.insert(TerminalId(id.to_string()));
-                }
+        let mut sessions = BTreeSet::new();
+        for entry in entries.flatten() {
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let name = entry.file_name();
+            let Some(harness) = name.to_str() else {
+                continue;
+            };
+            if is_folder && is_safe_name(harness) {
+                let harness_folder = entry.path();
+                sessions_in(&harness_folder, harness, &mut sessions);
             }
         }
-        terminals.into_iter().collect()
+        sessions.into_iter().collect()
+    }
+
+    fn delete_terminal_activity(&mut self) {
+        let folder = self.directory.join(ACTIVITY_DIRECTORY);
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            if is_file {
+                let path = entry.path();
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     fn read_agent_map(&self) -> Option<String> {
@@ -329,69 +371,89 @@ mod tests {
         assert!(!gone.write_save("{}"), "a failed write says so");
     }
 
+    fn session(harness: &str, session_id: &str) -> SessionKey {
+        SessionKey {
+            harness: HarnessId(harness.into()),
+            session_id: session_id.into(),
+        }
+    }
+
     #[test]
-    fn a_log_is_a_file_per_terminal_and_an_id_unsafe_as_a_file_name_has_none() {
+    fn a_log_is_a_file_per_session_and_an_id_unsafe_as_a_file_name_has_none() {
         let directory = tempfile::tempdir().unwrap();
         let mut storage = FileStorage::new(directory.path().to_path_buf());
-        let terminal = TerminalId("3fa9c1d2-b_7".into());
-        let file = directory
-            .path()
-            .join(ACTIVITY_DIRECTORY)
-            .join("3fa9c1d2-b_7.jsonl");
+        let logged = session("claude", "3fa9c1d2-b_7");
+        let activity = directory.path().join(ACTIVITY_DIRECTORY);
+        let file = activity.join("claude").join("3fa9c1d2-b_7.jsonl");
 
-        assert!(storage.append_log(&terminal, "one"));
+        assert!(storage.append_log(&logged, "one"));
         #[cfg(unix)]
         let modes = || {
             use std::os::unix::fs::PermissionsExt;
-            let folder = fs::metadata(file.parent().unwrap()).unwrap();
+            let activity_folder = fs::metadata(&activity).unwrap();
+            let harness_folder = fs::metadata(file.parent().unwrap()).unwrap();
             let log = fs::metadata(&file).unwrap();
             (
-                folder.permissions().mode() & 0o777,
+                activity_folder.permissions().mode() & 0o777,
+                harness_folder.permissions().mode() & 0o777,
                 log.permissions().mode() & 0o777,
             )
         };
         #[cfg(unix)]
         assert_eq!(
             modes(),
-            (0o700, 0o600),
+            (0o700, 0o700, 0o600),
             "readable by the user's own account only"
         );
-        assert!(storage.rewrite_log(&terminal, &["two".to_string()]));
+        assert!(storage.rewrite_log(&logged, &["two".to_string()]));
         #[cfg(unix)]
-        assert_eq!(modes(), (0o700, 0o600), "and still after a rewrite");
-        assert!(storage.append_log(&terminal, "three"));
-        assert_eq!(storage.read_log(&terminal), vec!["two", "three"]);
-        assert_eq!(storage.activity_terminals(), vec![terminal.clone()]);
+        assert_eq!(modes(), (0o700, 0o700, 0o600), "and still after a rewrite");
+        assert!(storage.append_log(&logged, "three"));
+        assert_eq!(storage.read_log(&logged), vec!["two", "three"]);
+        assert_eq!(storage.activity_sessions(), vec![logged.clone()]);
 
         // a crash can cut the last line short, even inside a character
         let mut torn = fs::read(&file).unwrap();
         torn.extend_from_slice("{\"seq\":9,\"kind\":\"😀".as_bytes());
         torn.truncate(torn.len() - 2);
         fs::write(&file, torn).unwrap();
-        assert!(storage.append_log(&terminal, "four"));
-        assert_eq!(storage.read_log(&terminal), vec!["two", "three", "four"]);
+        assert!(storage.append_log(&logged, "four"));
+        assert_eq!(storage.read_log(&logged), vec!["two", "three", "four"]);
 
-        for unsafe_id in ["../escaped", ""] {
-            let escaping = TerminalId(unsafe_id.into());
+        let unsafe_sessions = [
+            session("claude", "../escaped"),
+            session("claude", ""),
+            session("../escaped", "3fa9c1d2-b_7"),
+            session("", "3fa9c1d2-b_7"),
+        ];
+        for escaping in unsafe_sessions {
             assert!(!storage.append_log(&escaping, "lost"));
             assert!(storage.read_log(&escaping).is_empty());
         }
         assert!(!directory.path().join("escaped.jsonl").exists());
+        assert!(!directory.path().join("escaped").exists());
 
-        storage.delete_log(&terminal);
-        assert!(storage.activity_terminals().is_empty());
+        let old_layout = activity.join("3fa9c1d2-b_7.jsonl");
+        fs::write(&old_layout, "{}").unwrap();
+        storage.delete_terminal_activity();
+        assert!(!old_layout.exists(), "a log from one per terminal is gone");
+        assert_eq!(storage.read_log(&logged), vec!["two", "three", "four"]);
+
+        storage.delete_log(&logged);
+        assert!(storage.activity_sessions().is_empty());
     }
 
     #[test]
     fn a_state_file_is_private_replaced_whole_and_listed_with_the_logs() {
         let directory = tempfile::tempdir().unwrap();
         let mut storage = FileStorage::new(directory.path().to_path_buf());
-        let with_log = TerminalId("t1".into());
-        let state_only = TerminalId("t2".into());
+        let with_log = session("claude", "s1");
+        let state_only = session("claude", "s2");
         let file = directory
             .path()
             .join(ACTIVITY_DIRECTORY)
-            .join("t2.state.json");
+            .join("claude")
+            .join("s2.state.json");
 
         assert!(storage.append_log(&with_log, "one"));
         assert!(storage.write_state(&with_log, r#"{"now":null}"#));
@@ -405,14 +467,15 @@ mod tests {
             assert_eq!(mode, 0o600, "readable by the user's own account only");
         }
         assert_eq!(
-            storage.activity_terminals(),
+            storage.activity_sessions(),
             vec![with_log.clone(), state_only.clone()],
-            "each terminal once, with a log or only a state file"
+            "each session once, with a log or only a state file"
         );
 
-        assert!(!storage.write_state(&TerminalId("../escaped".into()), "lost"));
+        let escaping = session("claude", "../escaped");
+        assert!(!storage.write_state(&escaping, "lost"));
         storage.delete_state(&state_only);
         assert_eq!(storage.read_state(&state_only), None);
-        assert_eq!(storage.activity_terminals(), vec![with_log]);
+        assert_eq!(storage.activity_sessions(), vec![with_log]);
     }
 }

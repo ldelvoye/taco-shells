@@ -132,12 +132,13 @@ fn quitting_or_losing_the_runtime_keeps_the_open_terminals_in_the_save() {
         &mut workspace,
         WorkspaceRequest::OpenTerminal { file: None },
     );
+    let t2_session = "223e4567-e89b-12d3-a456-426614174000";
     prompted(&mut workspace, "t1", SESSION, None, "kept through a quit");
-    prompted(&mut workspace, "t2", SESSION, None, "kept too");
+    prompted(&mut workspace, "t2", t2_session, None, "kept too");
     session_starts(&mut workspace, "t1", SESSION);
-    session_starts(&mut workspace, "t2", SESSION);
+    session_starts(&mut workspace, "t2", t2_session);
     now_set(&mut workspace, "t1", "Writing the plan");
-    now_set(&mut workspace, "t2", "Reading the PTY code");
+    now_set_in(&mut workspace, "t2", t2_session, "Reading the PTY code");
     let plan = serde_json::json!({ "kind": "document", "title": "Plan", "target": "plan.md" });
     shared_by_agent(&mut workspace, plan);
     let finding =
@@ -179,14 +180,6 @@ fn quitting_or_losing_the_runtime_keeps_the_open_terminals_in_the_save() {
     );
 
     exited(&mut reopened, "t2");
-    assert!(
-        disk.read_log(&id("t2")).is_empty(),
-        "a terminal that closes takes its log with it"
-    );
-    assert!(
-        disk.read_state(&id("t2")).is_none(),
-        "a terminal that closes takes its state file with it"
-    );
 
     reopened.runtime_died("killed", 2_000);
     reopened.flush(3_000);
