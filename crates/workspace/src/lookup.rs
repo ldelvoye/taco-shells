@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use taco_protocol::{
     FoundLine, FoundSession, FoundSessions, FoundTopic, FoundTopics, LineFrom, TerminalId,
@@ -85,9 +86,11 @@ pub(crate) fn topics_in(text: &str) -> Vec<String> {
     let links = pull_request_links(text);
     found.extend(links);
     found.sort_by_key(|(position, _)| *position);
+    let mut met = BTreeSet::new();
     let mut topics: Vec<String> = Vec::new();
     for (_, topic) in found {
-        if !topics.contains(&topic) {
+        let is_new = met.insert(topic.clone());
+        if is_new {
             topics.push(topic);
         }
     }
@@ -148,10 +151,10 @@ pub(crate) fn topics(read: Vec<ReadSession>, text: Option<&str>) -> FoundTopics 
     if let Some(text) = text {
         wanted = Some(lowercase(text));
     }
-    let mut mentioned: Vec<Mentions> = Vec::new();
+    let mut by_topic: BTreeMap<String, Mentions> = BTreeMap::new();
     for session in read {
         let ordered = newest_first(&session.written);
-        let mut met_here: Vec<String> = Vec::new();
+        let mut met_here = BTreeSet::new();
         for line in ordered {
             let found_topics = topics_in(&line.text);
             for topic in found_topics {
@@ -166,7 +169,7 @@ pub(crate) fn topics(read: Vec<ReadSession>, text: Option<&str>) -> FoundTopics 
                 if !is_wanted {
                     continue;
                 }
-                met_here.push(topic.clone());
+                met_here.insert(topic.clone());
                 let as_written = written_form(&topic);
                 let cut = cut_around(&line.text, &as_written);
                 let newest_line = FoundLine {
@@ -177,10 +180,11 @@ pub(crate) fn topics(read: Vec<ReadSession>, text: Option<&str>) -> FoundTopics 
                 let mut found = session.found.clone();
                 found.lines = vec![newest_line];
                 let key = newness(line.at_ms);
-                mention(&mut mentioned, topic, key, found);
+                mention(&mut by_topic, topic, key, found);
             }
         }
     }
+    let mut mentioned: Vec<Mentions> = by_topic.into_values().collect();
     mentioned.sort_by_key(|mentions| Reverse(mentions.newest));
     let left_out = mentioned.len().saturating_sub(MAX_TOPICS);
     mentioned.truncate(MAX_TOPICS);
@@ -199,16 +203,19 @@ pub(crate) fn topics(read: Vec<ReadSession>, text: Option<&str>) -> FoundTopics 
     FoundTopics { topics, more }
 }
 
-fn mention(mentioned: &mut Vec<Mentions>, topic: String, key: Newness, session: FoundSession) {
-    let mut known = mentioned.iter_mut();
-    let existing = known.find(|mentions| mentions.topic == topic);
-    let Some(mentions) = existing else {
+fn mention(
+    by_topic: &mut BTreeMap<String, Mentions>,
+    topic: String,
+    key: Newness,
+    session: FoundSession,
+) {
+    let Some(mentions) = by_topic.get_mut(&topic) else {
         let first = Mentions {
-            topic,
+            topic: topic.clone(),
             newest: key,
             sessions: vec![(key, session)],
         };
-        mentioned.push(first);
+        by_topic.insert(topic, first);
         return;
     };
     if key > mentions.newest {
