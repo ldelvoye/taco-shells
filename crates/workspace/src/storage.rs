@@ -46,7 +46,7 @@ pub trait Storage: Send {
     fn delete_state(&mut self, session: &SessionKey);
     /// Every session that has a log or a state file.
     fn activity_sessions(&self) -> Vec<SessionKey>;
-    /// Deletes the activity files of builds that kept one log per terminal.
+    /// Deletes every file directly inside the activity folder, where the one-log-per-terminal layout kept its files and no session's are.
     fn delete_terminal_activity(&mut self);
     /// The agent map file's text, or none when there is none to read.
     fn read_agent_map(&self) -> Option<String>;

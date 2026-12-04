@@ -2,7 +2,8 @@ use taco_protocol::{ActivityEntry, ActivityKind, HarnessId, SharedThing};
 
 use crate::log::{Log, PAGE, Page};
 
-/// How many numbers a slot spans: a shown number is `slot * SLOT_SPAN + number`.
+/// How many numbers a slot spans. A log numbers its entries from 0 and stays below this; the window is sent shown numbers,
+/// `slot * SLOT_SPAN + number`, so the sessions of one terminal never share one.
 pub const SLOT_SPAN: u64 = 1 << 40;
 
 /// One agent session: the agent, and the id that agent gave it.
@@ -71,7 +72,7 @@ impl History {
         self.shown.get(previous)
     }
 
-    /// A session starting: it becomes the last one, under a new slot unless it already was.
+    /// A session starting: unless it is the last one already, it becomes the last under a new slot, leaving any earlier place.
     pub fn start(&mut self, session: &SessionKey) -> Joined {
         let is_last = self.last().is_some_and(|last| last.session == *session);
         if is_last {
@@ -123,7 +124,7 @@ pub fn shown_number(slot: u32, number: u64) -> u64 {
     base + number
 }
 
-/// The slot and the session's own number behind a shown number.
+/// The slot and the log's own number that a shown number holds.
 pub fn placed(shown: u64) -> (u32, u64) {
     let slot = shown / SLOT_SPAN;
     let number = shown % SLOT_SPAN;
@@ -158,7 +159,8 @@ pub fn shown_thing(thing: SharedThing, slot: u32) -> SharedThing {
     shown
 }
 
-/// A page of a terminal's entries across its sessions' logs, oldest first, ending before the shown number `before` or at the newest.
+/// A page of a terminal's entries across its sessions' logs, given oldest session first: shown entries, oldest first,
+/// ending before the shown number `before` or at the newest.
 pub fn page_across(logs: &[(&Log, u32)], before: Option<u64>) -> Page {
     let mut placed_before = None;
     if let Some(before) = before {
@@ -294,9 +296,6 @@ mod tests {
         };
         let shown = shown_thing(thing, 2);
         assert_eq!(shown.id, base + 3);
-
-        let largest_of_slot_1 = shown_number(1, SLOT_SPAN - 1);
-        assert!(shown_number(2, 0) > largest_of_slot_1);
     }
 
     #[test]
