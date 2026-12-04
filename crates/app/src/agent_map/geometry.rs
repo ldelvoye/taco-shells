@@ -92,6 +92,15 @@ pub(crate) fn convex_hull(points: &[Point]) -> Vec<Point> {
     lower
 }
 
+/// The four corners of a box, from its centre and half sizes.
+pub(crate) fn box_corners(centre: Point, half_width: f32, half_height: f32) -> [Point; 4] {
+    let left = centre.0 - half_width;
+    let right = centre.0 + half_width;
+    let top = centre.1 - half_height;
+    let bottom = centre.1 + half_height;
+    [(left, top), (right, top), (right, bottom), (left, bottom)]
+}
+
 pub(crate) fn mean_of(places: &[Point]) -> Point {
     let count = places.len() as f32;
     let sum_x: f32 = places.iter().map(|place| place.0).sum();
@@ -300,6 +309,12 @@ mod tests {
 
         let (overlap, _) = gap_between(&square(0.0, 0.0), &square(6.0, 2.0));
         assert!((overlap + 4.0).abs() < 1e-3);
+
+        // A wedge pointing at a square: the widest gap is proved by an edge of the second shape.
+        let wedge = convex_hull(&[(0.0, 0.0), (10.0, 5.0), (0.0, 10.0)]);
+        let (from_wedge, toward) = gap_between(&wedge, &square(25.0, 0.0));
+        assert!((from_wedge - 15.0).abs() < 1e-3);
+        assert!((toward.0 - 1.0).abs() < 1e-3 && toward.1.abs() < 1e-3);
 
         // A plus sign: neither shape holds a corner of the other, and they still overlap.
         let upright = convex_hull(&[(-5.0, -50.0), (5.0, -50.0), (5.0, 50.0), (-5.0, 50.0)]);

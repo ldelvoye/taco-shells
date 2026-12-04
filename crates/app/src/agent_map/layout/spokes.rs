@@ -1,8 +1,9 @@
 use std::f32::consts::{PI, TAU};
 
-use super::{Hub, Layout, Ties, keys_of};
+use super::{Hub, Layout, SMALLEST_LINE, Ties, keys_of};
 use crate::agent_map::geometry::{arc_half_width, arc_of};
 
+// The numbers here were tuned by counting faults on random maps, not derived.
 // Along the ring, the least room between the nearest dots of two batches.
 pub(crate) const SPOKE_GAP: f32 = 46.0;
 // Along the ring, the least room between a dashed line and the nearest dot.
@@ -19,12 +20,18 @@ const EVEN_CAP: f32 = 6.0;
 const EVEN_REACH: f32 = 320.0;
 // The gap below which two spokes count as on top of each other.
 const SMALLEST_GAP: f32 = 0.02;
-const SMALLEST_LINE: f32 = 1.0;
 
+enum Kind {
+    Arc { radius: f32 },
+    Line,
+}
+
+// One thing joined to a hub, as a direction from it: a batch's arc, or a dashed line to another hub.
 struct Spoke<K> {
+    kind: Kind,
     angle: f32,
     half: f32,
-    arc_radius: Option<f32>,
+    // The distance at which a turn of the spoke becomes a push on its bodies.
     lever: f32,
     keys: Vec<K>,
     own_keys: Vec<K>,
@@ -39,10 +46,9 @@ struct Pair {
 
 impl<K: Ord + Clone> Layout<K> {
     /// Turns each hub's arcs and dashed lines away from neighbours that are too close.
-    pub(super) fn spread_spokes(&mut self) {
-        let ties = self.ties.clone();
+    pub(super) fn spread_spokes(&mut self, ties: &Ties<K>) {
         for hub in &ties.hubs {
-            let spokes = self.spokes_around(hub, &ties);
+            let spokes = self.spokes_around(hub, ties);
             if spokes.len() < 2 {
                 continue;
             }
@@ -52,7 +58,7 @@ impl<K: Ord + Clone> Layout<K> {
                 let low = &spokes[pair.low];
                 let high = &spokes[pair.high];
                 let free = pair.between - low.half - high.half;
-                self.keep_arcs_apart(low, high, free);
+                self.keep_arcs_clear(low, high, free);
                 self.turn_away(low, high, free, even);
             }
         }
@@ -71,9 +77,9 @@ impl<K: Ord + Clone> Layout<K> {
             let arc = arc_of(centre, anchor, hub.least_arc);
             let half = arc_half_width(&arc, fan.count);
             spokes.push(Spoke {
+                kind: Kind::Arc { radius: arc.radius },
                 angle: arc.middle,
                 half,
-                arc_radius: Some(arc.radius),
                 lever: arc.radius,
                 keys: vec![fan.key.clone()],
                 own_keys: vec![fan.key.clone()],
@@ -102,6 +108,7 @@ impl<K: Ord + Clone> Layout<K> {
                 continue;
             }
 
+            // A far agent in another region turns with that whole region, so the region keeps its shape.
             let own_keys = keys_of(far);
             let mut keys = own_keys.clone();
             if far.region != hub.region {
@@ -113,9 +120,9 @@ impl<K: Ord + Clone> Layout<K> {
                 }
             }
             spokes.push(Spoke {
+                kind: Kind::Line,
                 angle: across_y.atan2(across_x),
                 half: 0.0,
-                arc_radius: None,
                 lever: distance.min(EVEN_REACH),
                 keys,
                 own_keys,
@@ -127,23 +134,29 @@ impl<K: Ord + Clone> Layout<K> {
         spokes
     }
 
-    fn keep_arcs_apart(&mut self, low: &Spoke<K>, high: &Spoke<K>, free: f32) {
+    fn keep_arcs_clear(&mut self, low: &Spoke<K>, high: &Spoke<K>, free: f32) {
+        let low_is_arc = matches!(low.kind, Kind::Arc { .. });
+        let high_is_arc = matches!(high.kind, Kind::Arc { .. });
+        let mut arcs = 0.0;
+        if low_is_arc {
+            arcs += 1.0;
+        }
+        if high_is_arc {
+            arcs += 1.0;
+        }
+        if arcs == 0.0 {
+            return;
+        }
         let floor = floor_between(low, high);
         if free >= floor {
             return;
         }
-        let mut arcs = 0.0;
-        if low.arc_radius.is_some() {
-            arcs += 1.0;
-        }
-        if high.arc_radius.is_some() {
-            arcs += 1.0;
-        }
+        // Only arcs give way here: a dashed line's direction is set by where its agents are.
         let turn = (floor - free) * FLOOR_STRENGTH / arcs;
-        if low.arc_radius.is_some() {
+        if low_is_arc {
             self.turn_spoke(low, &low.keys, turn, -1.0);
         }
-        if high.arc_radius.is_some() {
+        if high_is_arc {
             self.turn_spoke(high, &high.keys, turn, 1.0);
         }
     }
@@ -155,11 +168,12 @@ impl<K: Ord + Clone> Layout<K> {
         let closest = free.max(SMALLEST_GAP);
         let closeness = (even / closest - 1.0).min(EVEN_CAP);
         let turn = closeness * EVEN_STRENGTH * self.heat;
-        let both_lines = low.arc_radius.is_none() && high.arc_radius.is_none();
-        let same_region = both_lines && low.region == high.region;
+        let both_lines = matches!(low.kind, Kind::Line) && matches!(high.kind, Kind::Line);
+        let into_one_region = both_lines && low.region == high.region;
         let mut low_keys = &low.keys;
         let mut high_keys = &high.keys;
-        if same_region {
+        // Two lines into one region would turn that region both ways at once, so each turns its own agent only.
+        if into_one_region {
             low_keys = &low.own_keys;
             high_keys = &high.own_keys;
         }
@@ -167,6 +181,7 @@ impl<K: Ord + Clone> Layout<K> {
         self.turn_spoke(high, high_keys, turn, 1.0);
     }
 
+    // A turn is a push across the spoke, the angle times the lever; a positive sign is toward larger angles.
     fn turn_spoke(&mut self, spoke: &Spoke<K>, keys: &[K], turn: f32, sign: f32) {
         let along = spoke.lever * turn * sign;
         let push_x = -spoke.angle.sin() * along;
@@ -175,6 +190,7 @@ impl<K: Ord + Clone> Layout<K> {
     }
 }
 
+// The angle each spoke would have to itself if the room the arcs leave were shared out evenly.
 fn even_share<K>(spokes: &[Spoke<K>]) -> f32 {
     let mut taken = 0.0;
     for spoke in spokes {
@@ -185,6 +201,7 @@ fn even_share<K>(spokes: &[Spoke<K>]) -> f32 {
     share.min(EVEN_MOST)
 }
 
+// Each spoke with the next one round; two spokes are one pair, taken the shorter way round.
 fn neighbouring_pairs<K>(spokes: &[Spoke<K>]) -> Vec<Pair> {
     let count = spokes.len();
     let mut pairs = Vec::new();
@@ -205,9 +222,13 @@ fn neighbouring_pairs<K>(spokes: &[Spoke<K>]) -> Vec<Pair> {
 }
 
 fn floor_between<K>(low: &Spoke<K>, high: &Spoke<K>) -> f32 {
-    match (low.arc_radius, high.arc_radius) {
-        (Some(first), Some(second)) => SPOKE_GAP / first.min(second),
-        (Some(radius), None) | (None, Some(radius)) => LINE_CLEARANCE / radius,
-        (None, None) => 0.0,
+    match (&low.kind, &high.kind) {
+        (Kind::Arc { radius: first }, Kind::Arc { radius: second }) => {
+            SPOKE_GAP / first.min(*second)
+        }
+        (Kind::Arc { radius }, Kind::Line) | (Kind::Line, Kind::Arc { radius }) => {
+            LINE_CLEARANCE / radius
+        }
+        (Kind::Line, Kind::Line) => 0.0,
     }
 }
