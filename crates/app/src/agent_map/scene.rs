@@ -728,7 +728,7 @@ fn talk_links(
 #[cfg(test)]
 mod tests {
     use super::super::geometry::{
-        ARC_GAP, MAX_ARC_STEP, convex_hull, is_inside, nearest_on_outline,
+        ARC_GAP, MAX_ARC_STEP, convex_hull, gap_between, is_inside, nearest_on_outline,
     };
     use super::*;
     use taco_protocol::{MapAgent, MapMessage, MapSubagent, MapTalk};
@@ -1179,6 +1179,126 @@ mod tests {
 
         let touching = visible_middle((0.0, 0.0), narrow, (50.0, 0.0), narrow);
         assert_eq!(touching, (25.0, 0.0));
+    }
+
+    fn random_map(seed: u32) -> (AgentMap, Vec<AgentBox>) {
+        let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(12_345);
+        let mut below = |limit: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % limit
+        };
+
+        let mut boxes = Vec::new();
+        let mut agents = Vec::new();
+        let groups = 2 + below(3);
+        for group in 0..groups {
+            let members = 1 + below(3);
+            for member in 0..members {
+                let name = format!("g{group}m{member}");
+                let mut one = agent_box(&name);
+                one.group = Some(BoxGroup {
+                    id: TabGroupId(format!("g{group}")),
+                    name: format!("g{group}"),
+                    place: group as usize,
+                });
+                boxes.push(one);
+
+                let mut subagents = Vec::new();
+                let batches = below(5);
+                for batch in 0..batches {
+                    let size = 1 + below(4);
+                    for dot in 0..size {
+                        subagents.push(sub(&format!("b{batch}-{dot}"), None, batch));
+                    }
+                }
+                agents.push(MapAgent {
+                    terminal: terminal(&name),
+                    subagents,
+                });
+            }
+        }
+
+        let mut talks: Vec<MapTalk> = Vec::new();
+        let mut joined: Vec<(usize, usize)> = Vec::new();
+        let lines = 2 + below(3);
+        let count = boxes.len() as u32;
+        for _ in 0..lines {
+            let from = below(count) as usize;
+            let to = below(count) as usize;
+            let known = joined.contains(&(from, to)) || joined.contains(&(to, from));
+            if from == to || known {
+                continue;
+            }
+            joined.push((from, to));
+            let peer = MapPeer::Terminal(boxes[to].terminal.clone());
+            talks.push(talk(&boxes[from].name, peer, 1));
+        }
+        (AgentMap { agents, talks }, boxes)
+    }
+
+    #[test]
+    fn on_random_maps_no_two_regions_overlap_and_no_two_arcs_share_a_place() {
+        for seed in 0..8 {
+            let (map, boxes) = random_map(seed);
+            let scene = settled(&map, &boxes);
+
+            let mut names: Vec<String> = Vec::new();
+            let mut points: Vec<Vec<Point>> = Vec::new();
+            for one in &scene.boxes {
+                let Some(group) = &one.group else {
+                    continue;
+                };
+                let BoxKey::Agent(own) = &one.key else {
+                    continue;
+                };
+                let known = names.iter().position(|name| name == group);
+                let index = match known {
+                    Some(index) => index,
+                    None => {
+                        names.push(group.clone());
+                        points.push(Vec::new());
+                        names.len() - 1
+                    }
+                };
+                for (sign_x, sign_y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let corner_x = one.x + sign_x * one.width / 2.0;
+                    let corner_y = one.y + sign_y * BOX_HEIGHT / 2.0;
+                    points[index].push((corner_x, corner_y));
+                }
+                for dot in scene.dots.iter().filter(|dot| dot.terminal == *own) {
+                    points[index].push((dot.x, dot.y));
+                }
+            }
+            let regions: Vec<Vec<Point>> = points.iter().map(|one| convex_hull(one)).collect();
+            for (index, first) in regions.iter().enumerate() {
+                for (offset, second) in regions[index + 1..].iter().enumerate() {
+                    let (between, _) = gap_between(first, second);
+                    let other = &names[index + 1 + offset];
+                    assert!(
+                        between >= 2.0 * GROUP_PADDING - 1.0,
+                        "seed {seed}: {} and {other} are {between} apart",
+                        names[index]
+                    );
+                }
+            }
+
+            for (index, first) in scene.dots.iter().enumerate() {
+                for second in &scene.dots[index + 1..] {
+                    let first_batch = first.id.split('-').next();
+                    let second_batch = second.id.split('-').next();
+                    if first.terminal != second.terminal || first_batch == second_batch {
+                        continue;
+                    }
+                    let between = apart((first.x, first.y), (second.x, second.y));
+                    assert!(
+                        between >= DOT_SIZE,
+                        "seed {seed}: {} and {} of one agent are {between} apart",
+                        first.id,
+                        second.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]
