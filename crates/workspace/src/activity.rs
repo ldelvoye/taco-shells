@@ -343,6 +343,7 @@ impl Activity {
                 &stored_board
             }
         };
+        // Shared is kept newest first
         let oldest_first = board.shared.iter().rev();
         for kept in oldest_first {
             let line = written_of_thing(&kept.thing);

@@ -13,6 +13,7 @@ pub(crate) const MAX_TOPICS: usize = 50;
 pub(crate) const SHORT_SEARCH: &str = "search needs at least two characters";
 const CHARACTERS_BEFORE_MATCH: usize = 60;
 const ELLIPSIS: &str = "…";
+// Words shaped like a ticket key that are not one: "UTF-8", "SHA-256".
 const NOT_TICKETS: [&str; 16] = [
     "UTF", "SHA", "ISO", "MD", "GPT", "HTTP", "AES", "RSA", "UTC", "X86", "COVID", "RFC", "ES",
     "TLS", "SSL", "UTF8",
@@ -33,8 +34,8 @@ pub(crate) struct ReadSession {
     pub written: Vec<Written>,
 }
 
-/// How new a line is, for sorting: an untimed line (the task line, the row name) is newer than any timed one.
-type Newness = (bool, Option<u64>);
+/// How new a line is, for sorting: its time, or the largest there is for an untimed line (the task line, the row name).
+type Newness = u64;
 
 struct Mentions {
     topic: String,
@@ -42,7 +43,7 @@ struct Mentions {
     sessions: Vec<(Newness, FoundSession)>,
 }
 
-/// Whether this asker may read this session's log; the one place that decides.
+/// Whether this asker may read this session's log. Every lookup asks here and nowhere else, and every session is readable.
 pub(crate) fn may_read(
     _asker: Option<&TerminalId>,
     _session: &SessionKey,
@@ -51,7 +52,7 @@ pub(crate) fn may_read(
     true
 }
 
-/// The lines of `written` that contain `needle`, ignoring case, newest first and cut to fit, with how many were left out.
+/// The lines that contain `needle`, ignoring case: newest first and cut to fit, with how many were left out.
 pub(crate) fn matching_lines(written: &[Written], needle: &str) -> (Vec<FoundLine>, u32) {
     let needle_lower = lowercase(needle);
     let ordered = newest_first(written);
@@ -166,7 +167,8 @@ pub(crate) fn topics(read: Vec<ReadSession>, text: Option<&str>) -> FoundTopics 
                     continue;
                 }
                 met_here.push(topic.clone());
-                let cut = cut_around(&line.text, &topic);
+                let as_written = written_form(&topic);
+                let cut = cut_around(&line.text, &as_written);
                 let newest_line = FoundLine {
                     at_ms: line.at_ms,
                     from: line.from,
@@ -215,8 +217,13 @@ fn mention(mentioned: &mut Vec<Mentions>, topic: String, key: Newness, session: 
     mentions.sessions.push((key, session));
 }
 
+// A pull request's topic, "owner/repo#7", as its link spells it in a line: "owner/repo/pull/7".
+fn written_form(topic: &str) -> String {
+    topic.replace('#', "/pull/")
+}
+
 fn newness(at_ms: Option<u64>) -> Newness {
-    (at_ms.is_none(), at_ms)
+    at_ms.unwrap_or(u64::MAX)
 }
 
 fn newest_first(written: &[Written]) -> Vec<&Written> {
@@ -236,6 +243,8 @@ fn lowercase(text: &str) -> String {
     lowered.collect()
 }
 
+// The character of `text` where `needle` first matches, ignoring case. Lowercasing can lengthen a character, so each
+// byte of the lowered text remembers the character it came from.
 fn match_start(text: &str, needle: &str) -> Option<usize> {
     let needle_lower = lowercase(needle);
     let mut lowered = String::new();
@@ -364,6 +373,36 @@ mod tests {
     }
 
     #[test]
+    fn a_text_every_session_wrote_answers_with_the_newest_twenty_and_counts_the_rest() {
+        let mut read = Vec::new();
+        for index in 0..25u64 {
+            let found = FoundSession {
+                harness: taco_protocol::HarnessId("claude".into()),
+                session_id: index.to_string(),
+                state: taco_protocol::SessionState::Stopped,
+                now: None,
+                cwd: None,
+                place: None,
+                reach: None,
+                lines: Vec::new(),
+                more_lines: 0,
+            };
+            let written = vec![note(index, "deploy")];
+            read.push(ReadSession { found, written });
+        }
+
+        let found = search(read, "deploy");
+        let ids: Vec<&str> = found
+            .sessions
+            .iter()
+            .map(|session| session.session_id.as_str())
+            .collect();
+        assert_eq!(ids.len(), MAX_SESSIONS);
+        assert_eq!((ids[0], ids[MAX_SESSIONS - 1]), ("24", "5"));
+        assert_eq!(found.more, 5);
+    }
+
+    #[test]
     fn matching_ignores_case_puts_untimed_lines_first_and_counts_what_it_leaves_out() {
         let mut written = Vec::new();
         for at_ms in 1..=5 {
@@ -403,16 +442,24 @@ mod tests {
         assert!(cut.chars().count() <= MAX_LINE_CHARACTERS + 2);
         assert!(cut.starts_with('…') && cut.ends_with('…'), "{cut}");
 
+        // "İ" lowercases to two characters, so the match sits later in the lowered text than in the text itself
         let dotted = "İ".repeat(300);
-        let dotted_cut = cut_around(&dotted, "i");
+        let after_dotted = format!("{dotted}needle");
+        let dotted_cut = cut_around(&after_dotted, "needle");
+        assert!(dotted_cut.ends_with("needle"), "{dotted_cut}");
         assert_eq!(dotted_cut.chars().count(), MAX_LINE_CHARACTERS + 1);
+
+        let linked = format!("{padding} https://github.com/o/r/pull/7");
+        let link = written_form("o/r#7");
+        let linked_cut = cut_around(&linked, &link);
+        assert!(linked_cut.ends_with("o/r/pull/7"), "{linked_cut}");
 
         assert_eq!(cut_around("short line", "line"), "short line");
     }
 
     #[test]
     fn topics_are_ticket_keys_and_pull_request_links_and_not_lookalikes() {
-        let text = "CTRL-113 and INFRENG-1006, see https://github.com/getsentry/ops/pull/26184, in UTF-8 with SHA-256, issue #12, XCTRL-1x, CTRL-113 again";
+        let text = "CTRL-113 and INFRENG-1006, see https://github.com/getsentry/ops/pull/26184, in UTF-8 with SHA-256, issue #12, XCTRL-1x, A-1, CTRL-113 again";
         assert_eq!(
             topics_in(text),
             ["CTRL-113", "INFRENG-1006", "getsentry/ops#26184"]

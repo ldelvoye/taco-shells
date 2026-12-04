@@ -195,6 +195,11 @@ fn the_row_name_and_the_task_line_count_for_the_session_now_in_the_terminal() {
             place("CTRL-300 rollout")
         )]
     );
+    let old_task = search(&mut workspace, None, "CTRL-301");
+    assert!(
+        old_task.sessions.is_empty(),
+        "the task line of a session that no longer runs is not searched"
+    );
 }
 
 #[test]
@@ -202,6 +207,8 @@ fn topics_lists_each_ticket_and_pull_request_with_its_sessions() {
     let mut workspace = workspace();
     open_terminals(&mut workspace, 1);
     noted_in(&mut workspace, "t1", SESSION, "CTRL-113 and CTRL-114");
+    // a second mention lists the session once
+    noted_in(&mut workspace, "t1", SESSION, "CTRL-113 again");
     let pull = serde_json::json!({ "kind": "pull_request", "title": "Fix CTRL-113", "target": "https://github.com/o/r/pull/7" });
     let tool = format!("{}{SHARE_TOOL}", activity_tool_prefix());
     let shared = serde_json::json!({ "tool_name": tool, "tool_input": pull, "cwd": "/work" });

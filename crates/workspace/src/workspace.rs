@@ -378,7 +378,7 @@ impl Workspace {
     }
 
     /// The lookup's answer for the agent in terminal `you`, or for one outside the window.
-    pub fn find(&mut self, you: Option<&TerminalId>, ask: FindAsk) -> FindAnswer {
+    pub fn find(&self, you: Option<&TerminalId>, ask: FindAsk) -> FindAnswer {
         match ask {
             FindAsk::Search { text } => {
                 let needle = text.trim();
@@ -403,12 +403,15 @@ impl Workspace {
     }
 
     fn read_for_lookup(&self, you: Option<&TerminalId>) -> Vec<ReadSession> {
+        // the asker's own prompt usually holds the text it is looking for
         let mut asker = None;
         if let Some(you) = you
             && let Some(session) = self.sessions.running_in(you)
         {
             asker = Some(session_key(&session.harness, &session.session_id));
         }
+        // An open terminal places the newest session it shows, and its agent runs that one or none: an older
+        // session left in its resume list is not running.
         let mut newest_of = BTreeMap::new();
         let mut running = BTreeSet::new();
         let open = self.open_terminals();
