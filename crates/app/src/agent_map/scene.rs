@@ -4,9 +4,11 @@ use taco_protocol::{
     AgentMap, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TabGroupId, TerminalId,
 };
 
-use super::geometry::{Point, arc_angles, arc_of, arc_point};
+use super::geometry::{ARC_GAP, Point, arc_angles, arc_of, arc_point};
 use super::groups::{GROUP_PADDING, SceneGroup, groups_in};
-use super::layout::{Fan, Hub, Layout, Line, Spring, Ties, Wanted};
+use super::layout::{
+    Fan, Hub, LINE_CLEARANCE, Layout, Line, NEW_BODY_DISTANCE, SPOKE_GAP, Spring, Ties, Wanted,
+};
 
 pub(crate) const BOX_MIN_WIDTH: f32 = 72.0;
 pub(crate) const BOX_MAX_WIDTH: f32 = 320.0;
@@ -32,10 +34,14 @@ const NESTED_EXTRA: f32 = 60.0;
 const OUTSIDE_ROOM: f32 = 50.0;
 const OUTSIDE_CHARGE: f32 = -900.0;
 const TALK_LENGTH: f32 = 280.0;
+// The share of a ring its arcs and dashed lines may fill before it grows.
+const RING_FILL: f32 = 0.8;
+// The length a dashed line keeps beyond its two agents' rings.
+const TALK_ROOM: f32 = 110.0;
 // Weak, so two agents that talked drift together without dragging their arcs along.
-const TALK_STRENGTH: f32 = 0.25;
+const TALK_STRENGTH: f32 = 0.35;
 const GROUP_GAP: f32 = 60.0;
-const GROUP_STRENGTH: f32 = 0.5;
+const GROUP_STRENGTH: f32 = 0.35;
 const MIN_ARC_RADIUS: f32 = 88.0;
 pub(crate) const UNNAMED_SUBAGENT: &str = "subagent";
 const DIGEST_WORDS: usize = 6;
@@ -180,13 +186,15 @@ pub(crate) fn bodies_for(map: &AgentMap, boxes: &[AgentBox]) -> Bodies {
             radius: box_room(&one.name, HUB_ROOM),
             charge: HUB_CHARGE,
             near: None,
+            start: NEW_BODY_DISTANCE,
         });
         let hub = hub_for(one, map, boxes, &members, hubs.len());
         hubs.push(hub);
     }
     for agent in &map.agents {
-        if let Some(reach) = extra_reach(boxes, &agent.terminal) {
-            add_batches(agent, reach, &mut wanted, &mut springs);
+        if is_boxed(boxes, &agent.terminal) {
+            let ring = ring_around(map, boxes, &agent.terminal);
+            add_batches(agent, ring, &mut wanted, &mut springs);
         }
     }
     add_talks(
@@ -336,9 +344,69 @@ fn hub_for(
     }
 }
 
+fn ring_of(agent: &MapAgent, reach: f32, lines: usize) -> f32 {
+    let mut largest = 0;
+    let mut taken = 0.0;
+    let mut has_batches = false;
+    for (id, members) in batches_of(agent) {
+        has_batches = true;
+        if id.0.is_some() {
+            continue;
+        }
+        largest = largest.max(members.len());
+        let gaps = members.len() as f32 - 1.0;
+        taken += gaps * ARC_GAP + SPOKE_GAP;
+    }
+    if !has_batches {
+        return 0.0;
+    }
+    taken += 2.0 * LINE_CLEARANCE * lines as f32;
+
+    let floor = BATCH_SPRING_BASE + BATCH_SPRING_PER_SUBAGENT * largest as f32;
+    let crowd = taken / (std::f32::consts::TAU * RING_FILL);
+    floor.max(crowd) + reach
+}
+
+fn dashed_lines_of(map: &AgentMap, boxes: &[AgentBox], terminal: &TerminalId) -> usize {
+    let mut count = 0;
+    for talk in &map.talks {
+        if !is_boxed(boxes, &talk.terminal) {
+            continue;
+        }
+        let (own, peer) = talk_ends(talk);
+        if let BoxKey::Agent(other) = &peer
+            && !is_boxed(boxes, other)
+        {
+            continue;
+        }
+        if own == BoxKey::Agent(terminal.clone()) || peer == BoxKey::Agent(terminal.clone()) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn ring_around(map: &AgentMap, boxes: &[AgentBox], terminal: &TerminalId) -> f32 {
+    let Some(agent) = map.agents.iter().find(|agent| agent.terminal == *terminal) else {
+        return 0.0;
+    };
+    let Some(reach) = extra_reach(boxes, terminal) else {
+        return 0.0;
+    };
+    let lines = dashed_lines_of(map, boxes, terminal);
+    ring_of(agent, reach, lines)
+}
+
+fn ring_of_end(map: &AgentMap, boxes: &[AgentBox], end: &BoxKey) -> f32 {
+    match end {
+        BoxKey::Agent(terminal) => ring_around(map, boxes, terminal),
+        BoxKey::Outside(_) => 0.0,
+    }
+}
+
 fn add_batches(
     agent: &MapAgent,
-    reach: f32,
+    ring: f32,
     wanted: &mut Vec<Wanted<BodyKey>>,
     springs: &mut Vec<Spring<BodyKey>>,
 ) {
@@ -346,17 +414,17 @@ fn add_batches(
     for (id, members) in batches_of(agent) {
         let count = members.len() as f32;
         let key = batch_key(&agent.terminal, &id);
+        let mut length = ring;
+        if id.0.is_some() {
+            length += NESTED_EXTRA;
+        }
         wanted.push(Wanted {
             key: key.clone(),
             radius: BATCH_ROOM_BASE + BATCH_ROOM_PER_SUBAGENT * count,
             charge: BATCH_CHARGE,
             near: Some(hub.clone()),
+            start: length,
         });
-
-        let mut length = BATCH_SPRING_BASE + BATCH_SPRING_PER_SUBAGENT * count + reach;
-        if id.0.is_some() {
-            length += NESTED_EXTRA;
-        }
         springs.push(Spring {
             from: hub.clone(),
             to: key,
@@ -380,12 +448,14 @@ fn add_talks(
             continue;
         }
         let (own, peer_box) = talk_ends(talk);
-        let hub = BodyKey::from(own);
         if let BoxKey::Agent(other) = &peer_box
             && !is_boxed(boxes, other)
         {
             continue;
         }
+        let own_ring = ring_of_end(map, boxes, &own);
+        let peer_ring = ring_of_end(map, boxes, &peer_box);
+        let hub = BodyKey::from(own);
         let peer = BodyKey::from(peer_box);
         if let BodyKey::Outside(label) = &peer
             && !wanted.iter().any(|one| one.key == peer)
@@ -395,6 +465,7 @@ fn add_talks(
                 radius: box_room(label, OUTSIDE_ROOM),
                 charge: OUTSIDE_CHARGE,
                 near: Some(hub.clone()),
+                start: NEW_BODY_DISTANCE,
             });
             let own_region = group_count + hubs.len();
             hubs.push(Hub {
@@ -408,10 +479,11 @@ fn add_talks(
             });
         }
         lines.push((hub.clone(), peer.clone()));
+        let length = TALK_LENGTH.max(own_ring + peer_ring + TALK_ROOM);
         springs.push(Spring {
             from: hub,
             to: peer,
-            length: TALK_LENGTH,
+            length,
             strength: TALK_STRENGTH,
         });
     }
@@ -945,6 +1017,38 @@ mod tests {
             nested_reach > top_reach,
             "nested at {nested_reach}, top-level at {top_reach}"
         );
+    }
+
+    #[test]
+    fn a_crowded_agent_has_room_for_every_dot() {
+        let mut subagents = Vec::new();
+        for batch in 0..40 {
+            for index in 0..5 {
+                subagents.push(sub(&format!("b{batch}-{index}"), None, batch));
+            }
+        }
+        let map = AgentMap {
+            agents: vec![MapAgent {
+                terminal: terminal("t1"),
+                subagents,
+            }],
+            talks: Vec::new(),
+        };
+        let scene = settled(&map, &[agent_box("t1")]);
+        for dot in &scene.dots {
+            assert!(dot.x.is_finite() && dot.y.is_finite());
+        }
+        for (index, first) in scene.dots.iter().enumerate() {
+            for second in &scene.dots[index + 1..] {
+                let between = apart((first.x, first.y), (second.x, second.y));
+                assert!(
+                    between >= DOT_SIZE,
+                    "{} and {} are {between} apart",
+                    first.id,
+                    second.id
+                );
+            }
+        }
     }
 
     #[test]

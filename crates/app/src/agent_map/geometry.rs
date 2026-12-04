@@ -180,7 +180,6 @@ pub(crate) fn arc_point(hub: Point, arc: &Arc, angle: f32) -> Point {
 }
 
 /// Half the angle an arc of `count` dots spans.
-#[allow(dead_code)]
 pub(crate) fn arc_half_width(arc: &Arc, count: usize) -> f32 {
     let gaps = count.saturating_sub(1) as f32;
     gaps * arc.step / 2.0
