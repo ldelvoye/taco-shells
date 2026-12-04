@@ -115,7 +115,7 @@ pub(crate) fn nearest_on_segment(start: Point, end: Point, from: Point) -> Point
     (start.0 + along.0 * clamped, start.1 + along.1 * clamped)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn nearest_on_outline(outline: &[Point], from: Point) -> Point {
     let mut nearest = outline[0];
     let mut least = distance_between(nearest, from);
@@ -230,7 +230,6 @@ pub(crate) fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
 }
 
 /// How far a segment stays from a convex shape; zero when it runs through it.
-#[allow(dead_code)]
 pub(crate) fn segment_to_shape(a: Point, b: Point, shape: &[Point]) -> f32 {
     if is_inside(shape, a) || is_inside(shape, b) {
         return 0.0;
