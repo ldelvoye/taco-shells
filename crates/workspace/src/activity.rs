@@ -15,6 +15,8 @@ use crate::outbound::Outbound;
 use crate::storage::Storage;
 
 const UNKNOWN_SUBAGENT: &str = "subagent";
+/// How a stored line of each kind a lookup reads begins its `kind`; a quote inside a text is escaped, so no text holds one.
+const SEARCHED_KINDS: [&str; 2] = [r#"{"Asked":"#, r#"{"Note":"#];
 /// How long a session's log is kept after its last write.
 pub(crate) const KEPT_LOG_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -324,6 +326,11 @@ impl Activity {
             None => {
                 let lines = storage.read_log(session);
                 for line in lines {
+                    // steps and messages are most of a log and are never read, so they are not parsed either
+                    let may_be_read = SEARCHED_KINDS.iter().any(|kind| line.contains(kind));
+                    if !may_be_read {
+                        continue;
+                    }
                     let parsed: Result<ActivityEntry, _> = serde_json::from_str(&line);
                     let Ok(entry) = parsed else {
                         continue;
