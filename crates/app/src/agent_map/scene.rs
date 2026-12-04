@@ -193,7 +193,7 @@ pub(crate) fn bodies_for(map: &AgentMap, boxes: &[AgentBox]) -> Bodies {
     }
     for agent in &map.agents {
         if is_boxed(boxes, &agent.terminal) {
-            let ring = ring_around(map, boxes, &agent.terminal);
+            let ring = ring_of_agent(map, boxes, &agent.terminal);
             add_batches(agent, ring, &mut wanted, &mut springs);
         }
     }
@@ -322,7 +322,7 @@ fn hub_for(
         }
     }
 
-    let mut region = members.len() + placed;
+    let mut region = region_of_its_own(members.len(), placed);
     let mut padding = 0.0;
     if one.group.is_some() {
         let position = members
@@ -344,12 +344,15 @@ fn hub_for(
     }
 }
 
+// The distance from an agent at which all its top-level batches rest: room for the largest, or for the whole crowd if that needs more.
 fn ring_of(agent: &MapAgent, reach: f32, lines: usize) -> f32 {
     let mut largest = 0;
+    // The length along the ring that its arcs and dashed lines take up.
     let mut taken = 0.0;
     let mut has_batches = false;
     for (id, members) in batches_of(agent) {
         has_batches = true;
+        // A nested batch rests outside the ring, so it takes no room on it.
         if id.0.is_some() {
             continue;
         }
@@ -367,26 +370,40 @@ fn ring_of(agent: &MapAgent, reach: f32, lines: usize) -> f32 {
     floor.max(crowd) + reach
 }
 
+// A talk's two ends when both are on the map, which is when it is drawn as a dashed line.
+fn drawn_ends(talk: &MapTalk, boxes: &[AgentBox]) -> Option<(BoxKey, BoxKey)> {
+    if !is_boxed(boxes, &talk.terminal) {
+        return None;
+    }
+    let (own, peer) = talk_ends(talk);
+    if let BoxKey::Agent(other) = &peer
+        && !is_boxed(boxes, other)
+    {
+        return None;
+    }
+    Some((own, peer))
+}
+
 fn dashed_lines_of(map: &AgentMap, boxes: &[AgentBox], terminal: &TerminalId) -> usize {
+    let agent = BoxKey::Agent(terminal.clone());
     let mut count = 0;
     for talk in &map.talks {
-        if !is_boxed(boxes, &talk.terminal) {
+        let Some((own, peer)) = drawn_ends(talk, boxes) else {
             continue;
-        }
-        let (own, peer) = talk_ends(talk);
-        if let BoxKey::Agent(other) = &peer
-            && !is_boxed(boxes, other)
-        {
-            continue;
-        }
-        if own == BoxKey::Agent(terminal.clone()) || peer == BoxKey::Agent(terminal.clone()) {
+        };
+        if own == agent || peer == agent {
             count += 1;
         }
     }
     count
 }
 
-fn ring_around(map: &AgentMap, boxes: &[AgentBox], terminal: &TerminalId) -> f32 {
+// The number of a region that holds one hub: past the tab groups' numbers, and unique because each hub placed raises it.
+fn region_of_its_own(group_count: usize, hubs_placed: usize) -> usize {
+    group_count + hubs_placed
+}
+
+fn ring_of_agent(map: &AgentMap, boxes: &[AgentBox], terminal: &TerminalId) -> f32 {
     let Some(agent) = map.agents.iter().find(|agent| agent.terminal == *terminal) else {
         return 0.0;
     };
@@ -399,7 +416,7 @@ fn ring_around(map: &AgentMap, boxes: &[AgentBox], terminal: &TerminalId) -> f32
 
 fn ring_of_end(map: &AgentMap, boxes: &[AgentBox], end: &BoxKey) -> f32 {
     match end {
-        BoxKey::Agent(terminal) => ring_around(map, boxes, terminal),
+        BoxKey::Agent(terminal) => ring_of_agent(map, boxes, terminal),
         BoxKey::Outside(_) => 0.0,
     }
 }
@@ -444,15 +461,9 @@ fn add_talks(
     group_count: usize,
 ) {
     for talk in &map.talks {
-        if !is_boxed(boxes, &talk.terminal) {
+        let Some((own, peer_box)) = drawn_ends(talk, boxes) else {
             continue;
-        }
-        let (own, peer_box) = talk_ends(talk);
-        if let BoxKey::Agent(other) = &peer_box
-            && !is_boxed(boxes, other)
-        {
-            continue;
-        }
+        };
         let own_ring = ring_of_end(map, boxes, &own);
         let peer_ring = ring_of_end(map, boxes, &peer_box);
         let hub = BodyKey::from(own);
@@ -467,7 +478,7 @@ fn add_talks(
                 near: Some(hub.clone()),
                 start: NEW_BODY_DISTANCE,
             });
-            let own_region = group_count + hubs.len();
+            let own_region = region_of_its_own(group_count, hubs.len());
             hubs.push(Hub {
                 key: peer.clone(),
                 half_width: box_width(label) / 2.0,
@@ -728,7 +739,7 @@ fn talk_links(
 #[cfg(test)]
 mod tests {
     use super::super::geometry::{
-        ARC_GAP, MAX_ARC_STEP, convex_hull, gap_between, is_inside, nearest_on_outline,
+        MAX_ARC_STEP, box_corners, convex_hull, gap_between, is_inside, nearest_on_outline,
     };
     use super::*;
     use taco_protocol::{MapAgent, MapMessage, MapSubagent, MapTalk};
@@ -1156,12 +1167,8 @@ mod tests {
             .unwrap();
         let mut corners = Vec::new();
         for one in scene.boxes.iter().filter(|one| one.group.is_some()) {
-            for (sign_x, sign_y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                corners.push((
-                    one.x + sign_x * one.width / 2.0,
-                    one.y + sign_y * BOX_HEIGHT / 2.0,
-                ));
-            }
+            let own = box_corners((one.x, one.y), one.width / 2.0, BOX_HEIGHT / 2.0);
+            corners.extend(own);
         }
         let region = convex_hull(&corners);
         let nearest = nearest_on_outline(&region, (visitor.x, visitor.y));
@@ -1260,11 +1267,8 @@ mod tests {
                         names.len() - 1
                     }
                 };
-                for (sign_x, sign_y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                    let corner_x = one.x + sign_x * one.width / 2.0;
-                    let corner_y = one.y + sign_y * BOX_HEIGHT / 2.0;
-                    points[index].push((corner_x, corner_y));
-                }
+                let corners = box_corners((one.x, one.y), one.width / 2.0, BOX_HEIGHT / 2.0);
+                points[index].extend(corners);
                 for dot in scene.dots.iter().filter(|dot| dot.terminal == *own) {
                     points[index].push((dot.x, dot.y));
                 }
@@ -1299,6 +1303,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn two_busy_agents_that_talk_keep_their_rings_apart() {
+        let busy = |name: &str| {
+            let mut subagents = Vec::new();
+            for batch in 0..8 {
+                for dot in 0..3 {
+                    subagents.push(sub(&format!("b{batch}-{dot}"), None, batch));
+                }
+            }
+            MapAgent {
+                terminal: terminal(name),
+                subagents,
+            }
+        };
+        let map = AgentMap {
+            agents: vec![busy("t1"), busy("t2")],
+            talks: vec![talk("t1", MapPeer::Terminal(terminal("t2")), 1)],
+        };
+        let scene = settled(&map, &[agent_box("t1"), agent_box("t2")]);
+
+        let mut reaches = Vec::new();
+        for one in &scene.boxes {
+            let BoxKey::Agent(own) = &one.key else {
+                continue;
+            };
+            let mut reach = 0.0_f32;
+            for dot in scene.dots.iter().filter(|dot| dot.terminal == *own) {
+                let from_agent = apart((one.x, one.y), (dot.x, dot.y));
+                reach = reach.max(from_agent);
+            }
+            reaches.push(reach);
+        }
+        let first = (scene.boxes[0].x, scene.boxes[0].y);
+        let second = (scene.boxes[1].x, scene.boxes[1].y);
+        let between = apart(first, second);
+        let rings = reaches[0] + reaches[1];
+        assert!(
+            between > rings,
+            "the agents are {between} apart, their rings reach {rings} together"
+        );
     }
 
     #[test]

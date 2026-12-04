@@ -1,6 +1,7 @@
-use super::{Layout, keys_of, regions_of};
+use super::{Layout, Ties, keys_of, regions_of, split_by_weight};
 use crate::agent_map::geometry::gap_between;
 
+// The numbers here were tuned by counting faults on random maps, not derived.
 // Clear ground kept between two regions, beyond what each is painted.
 const REGION_GAP: f32 = 24.0;
 // How much of a missing gap one step restores.
@@ -8,8 +9,7 @@ const REGION_STRENGTH: f32 = 0.6;
 
 impl<K: Ord + Clone> Layout<K> {
     /// Pushes apart, whole, every two regions that are closer than they may be.
-    pub(super) fn keep_regions_apart(&mut self) {
-        let ties = self.ties.clone();
+    pub(super) fn keep_regions_apart(&mut self, ties: &Ties<K>) {
         let regions = regions_of(&ties.hubs);
         let mut shapes = Vec::new();
         for region in &regions {
@@ -40,14 +40,13 @@ impl<K: Ord + Clone> Layout<K> {
                 for hub in &regions[second] {
                     second_keys.extend(keys_of(hub));
                 }
-                let first_count = first_keys.len() as f32;
-                let second_count = second_keys.len() as f32;
-                let weight = first_count + second_count;
                 let push = (wanted - gap) * REGION_STRENGTH;
-                let first_share = push * second_count / weight;
-                let second_share = push * first_count / weight;
-                self.nudge(&first_keys, (-way.0 * first_share, -way.1 * first_share));
-                self.nudge(&second_keys, (way.0 * second_share, way.1 * second_share));
+                let (first_share, second_share) =
+                    split_by_weight(push, first_keys.len(), second_keys.len());
+                let first_push = (-way.0 * first_share, -way.1 * first_share);
+                let second_push = (way.0 * second_share, way.1 * second_share);
+                self.nudge(&first_keys, first_push);
+                self.nudge(&second_keys, second_push);
             }
         }
     }

@@ -1,6 +1,9 @@
-use super::{Hub, Layout, Ties, keys_of, regions_of};
-use crate::agent_map::geometry::{Point, segment_to_shape, segments_cross};
+use super::{Hub, Layout, SMALLEST_LINE, Ties, keys_of, regions_of, split_by_weight};
+use crate::agent_map::geometry::{
+    Point, distance_between, nearest_on_segment, segment_to_shape, segments_cross,
+};
 
+// The numbers here were tuned by counting faults on random maps, not derived.
 // How hard an agent that talks across regions is drawn to its own region's edge.
 const EDGE_STRENGTH: f32 = 30.0;
 // How far ahead of its group-mates it should end, toward the agent it talks to.
@@ -19,15 +22,16 @@ pub(super) const LINE_GAP: f32 = 12.0;
 const LINE_STRENGTH: f32 = 1.0;
 // The most one step asks of a line that is deep inside something.
 const LINE_PUSH_MOST: f32 = 40.0;
-const SMALLEST_LINE: f32 = 1.0;
 
 struct InTheWay<'a, K> {
+    // How far the group-mates reach along the way, measured from the agent's centre.
     front: f32,
     mates: Vec<&'a Hub<K>>,
 }
 
 struct CrossedEnd {
     end: usize,
+    // The end's distance from the other line, signed by the side of `normal` it is on.
     off: f32,
     normal: Point,
     line: [usize; 2],
@@ -40,26 +44,24 @@ struct Obstacle<'a, K> {
 
 impl<K: Ord + Clone> Layout<K> {
     /// Draws each agent that talks across regions to its own region's edge on that side.
-    pub(super) fn draw_to_the_edge(&mut self) {
-        let ties = self.ties.clone();
+    pub(super) fn draw_to_the_edge(&mut self, ties: &Ties<K>) {
         for (first_key, second_key) in &ties.lines {
-            let Some(first) = hub_named(&ties, first_key) else {
+            let Some(first) = hub_named(ties, first_key) else {
                 continue;
             };
-            let Some(second) = hub_named(&ties, second_key) else {
+            let Some(second) = hub_named(ties, second_key) else {
                 continue;
             };
             if first.region == second.region {
                 continue;
             }
-            self.pull_to_the_edge(&ties, first, second);
-            self.pull_to_the_edge(&ties, second, first);
+            self.pull_to_the_edge(ties, first, second);
+            self.pull_to_the_edge(ties, second, first);
         }
     }
 
     /// Pulls the agents of two crossing dashed lines round until the lines run clear of each other.
-    pub(super) fn untangle(&mut self) {
-        let ties = self.ties.clone();
+    pub(super) fn untangle(&mut self, ties: &Ties<K>) {
         for first_index in 0..ties.lines.len() {
             for second_index in (first_index + 1)..ties.lines.len() {
                 let first = &ties.lines[first_index];
@@ -72,7 +74,7 @@ impl<K: Ord + Clone> Layout<K> {
                     continue;
                 }
                 let names = [&first.0, &first.1, &second.0, &second.1];
-                let Some(hubs) = hubs_named(&ties, names) else {
+                let Some(hubs) = hubs_named(ties, names) else {
                     continue;
                 };
                 let Some(spots) = self.spots_of(&hubs) else {
@@ -82,19 +84,18 @@ impl<K: Ord + Clone> Layout<K> {
                     continue;
                 }
                 self.push_nearest_end_across(&hubs, &spots);
-                self.pull_ends_together(&ties, &hubs, &spots);
+                self.pull_ends_together(ties, &hubs, &spots);
             }
         }
     }
 
     /// Pushes a dashed line and what it does not join apart sideways.
-    pub(super) fn keep_lines_clear(&mut self) {
-        let ties = self.ties.clone();
+    pub(super) fn keep_lines_clear(&mut self, ties: &Ties<K>) {
         for (first_key, second_key) in &ties.lines {
-            let Some(first) = hub_named(&ties, first_key) else {
+            let Some(first) = hub_named(ties, first_key) else {
                 continue;
             };
-            let Some(second) = hub_named(&ties, second_key) else {
+            let Some(second) = hub_named(ties, second_key) else {
                 continue;
             };
             let Some(a) = self.ahead(&first.key) else {
@@ -112,7 +113,7 @@ impl<K: Ord + Clone> Layout<K> {
             let mut ends = keys_of(first);
             ends.extend(keys_of(second));
 
-            let obstacles = obstacles_of(&ties, first, second);
+            let obstacles = obstacles_of(ties, first, second);
             for obstacle in &obstacles {
                 self.push_off(obstacle, &ends, (a, b), (along, sideways));
             }
@@ -172,10 +173,17 @@ impl<K: Ord + Clone> Layout<K> {
             if mate.region != own.region || mate.key == own.key {
                 continue;
             }
+            let Some((middle, radius)) = self.bounds_of(&[mate]) else {
+                continue;
+            };
+            let middle_aside = (middle.0 - here.0) * -way.1 + (middle.1 - here.1) * way.0;
+            if middle_aside.abs() - radius > EDGE_CORRIDOR {
+                continue;
+            }
             let Some(shape) = self.shape_of(&[mate]) else {
                 continue;
             };
-            let mut reach: Option<f32> = None;
+            let mut reach = f32::NEG_INFINITY;
             for point in &shape {
                 let toward = (point.0 - here.0, point.1 - here.1);
                 let aside = toward.0 * -way.1 + toward.1 * way.0;
@@ -183,15 +191,11 @@ impl<K: Ord + Clone> Layout<K> {
                     continue;
                 }
                 let along = toward.0 * way.0 + toward.1 * way.1;
-                let mut furthest = along;
-                if let Some(so_far) = reach {
-                    furthest = so_far.max(along);
-                }
-                reach = Some(furthest);
+                reach = reach.max(along);
             }
-            let Some(reach) = reach else {
+            if reach == f32::NEG_INFINITY {
                 continue;
-            };
+            }
             front = front.max(reach);
             mates.push(mate);
         }
@@ -202,6 +206,7 @@ impl<K: Ord + Clone> Layout<K> {
     }
 
     fn push_nearest_end_across(&mut self, hubs: &[&Hub<K>; 4], spots: &[Point; 4]) {
+        // Each end of one line, with the two ends of the other line it is measured against.
         let ends = [(0, [2, 3]), (1, [2, 3]), (2, [0, 1]), (3, [0, 1])];
         let mut nearest: Option<CrossedEnd> = None;
         for (end, line) in ends {
@@ -243,9 +248,10 @@ impl<K: Ord + Clone> Layout<K> {
         );
         let end_keys = keys_of(hubs[nearest.end]);
         self.nudge(&end_keys, across);
+        let back = (-across.0 * 0.5, -across.1 * 0.5);
         for other in nearest.line {
             let other_keys = keys_of(hubs[other]);
-            self.nudge(&other_keys, (-across.0 * 0.5, -across.1 * 0.5));
+            self.nudge(&other_keys, back);
         }
     }
 
@@ -258,9 +264,11 @@ impl<K: Ord + Clone> Layout<K> {
                 continue;
             }
             let own = hubs[from];
+            let way = (dx / apart, dy / apart);
             let pull = UNTANGLE_STRENGTH * self.heat;
             let own_keys = keys_of(own);
-            self.nudge(&own_keys, (dx / apart * pull, dy / apart * pull));
+            let forward = (way.0 * pull, way.1 * pull);
+            self.nudge(&own_keys, forward);
 
             let mut their_keys = Vec::new();
             for mate in &ties.hubs {
@@ -272,7 +280,8 @@ impl<K: Ord + Clone> Layout<K> {
                 continue;
             }
             let back = pull * own_keys.len() as f32 / their_keys.len() as f32;
-            self.nudge(&their_keys, (-dx / apart * back, -dy / apart * back));
+            let backward = (-way.0 * back, -way.1 * back);
+            self.nudge(&their_keys, backward);
         }
     }
 
@@ -285,10 +294,18 @@ impl<K: Ord + Clone> Layout<K> {
     ) {
         let (a, b) = segment;
         let (along, sideways) = axes;
+        let room = obstacle.room;
+        let Some((middle, radius)) = self.bounds_of(&obstacle.hubs) else {
+            return;
+        };
+        let nearest = nearest_on_segment(a, b, middle);
+        let middle_off = distance_between(nearest, middle);
+        if middle_off - radius >= room {
+            return;
+        }
         let Some(shape) = self.shape_of(&obstacle.hubs) else {
             return;
         };
-        let room = obstacle.room;
         let distance = segment_to_shape(a, b, &shape);
         if distance >= room {
             return;
@@ -313,9 +330,7 @@ impl<K: Ord + Clone> Layout<K> {
         for hub in &obstacle.hubs {
             their_keys.extend(keys_of(hub));
         }
-        let weight = (their_keys.len() + ends.len()) as f32;
-        let their_share = push * ends.len() as f32 / weight;
-        let end_share = push * their_keys.len() as f32 / weight;
+        let (their_share, end_share) = split_by_weight(push, their_keys.len(), ends.len());
         let theirs = (
             sideways.0 * side * their_share,
             sideways.1 * side * their_share,
@@ -341,6 +356,7 @@ fn hubs_named<'a, K: PartialEq>(ties: &'a Ties<K>, keys: [&K; 4]) -> Option<[&'a
     Some([first, second, third, fourth])
 }
 
+// What a line must stay clear of: a region that holds neither of its ends, whole; and in a region that holds one, each other agent on its own, since the line has to run through that region.
 fn obstacles_of<'a, K: Ord>(
     ties: &'a Ties<K>,
     first: &Hub<K>,

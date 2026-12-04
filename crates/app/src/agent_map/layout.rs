@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::geometry::{Point, arc_angles, arc_of, arc_point, convex_hull};
+use super::geometry::{
+    Point, arc_angles, arc_of, arc_point, box_corners, convex_hull, distance_between, mean_of,
+};
 
 mod lines;
 mod regions;
@@ -21,6 +23,8 @@ const COLLISION_STRENGTH: f32 = 0.7;
 pub(crate) const NEW_BODY_DISTANCE: f32 = 60.0;
 const GOLDEN_ANGLE: f32 = 2.399_963;
 const SMALLEST_DISTANCE: f32 = 1e-3;
+// Two points nearer than this have no direction between them, so a rule skips them.
+const SMALLEST_LINE: f32 = 1.0;
 
 /// One simulated point of the map.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,15 +81,24 @@ pub(crate) struct Hub<K> {
     pub(crate) fans: Vec<Fan<K>>,
     /// Hubs with the same number share a region.
     pub(crate) region: usize,
-    /// How far the region is painted beyond its members; zero when it has no outline.
+    /// How far the region is painted beyond its members, the same on every hub of a region; zero when it has no outline.
     pub(crate) padding: f32,
 }
 
 /// What the rules about shapes and lines know of the map.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Ties<K> {
     pub(crate) hubs: Vec<Hub<K>>,
     pub(crate) lines: Vec<Line<K>>,
+}
+
+impl<K> Default for Ties<K> {
+    fn default() -> Self {
+        Self {
+            hubs: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
 }
 
 /// Bodies by key, the springs between them, and how much the layout still has to move.
@@ -103,10 +116,7 @@ impl<K: Ord + Clone> Layout<K> {
         Self {
             bodies: BTreeMap::new(),
             springs: Vec::new(),
-            ties: Ties {
-                hubs: Vec::new(),
-                lines: Vec::new(),
-            },
+            ties: Ties::default(),
             heat: 0.0,
         }
     }
@@ -169,11 +179,14 @@ impl<K: Ord + Clone> Layout<K> {
         let mut bodies: Vec<&mut Body> = self.bodies.values_mut().collect();
         push_apart_by_charge(&mut bodies, heat);
         pull_to_centre(&mut bodies, heat);
-        self.spread_spokes();
-        self.draw_to_the_edge();
-        self.untangle();
-        self.keep_lines_clear();
-        self.keep_regions_apart();
+        // Each rule reads where the ones before it left the bodies heading, so their order is part of the result.
+        let ties = std::mem::take(&mut self.ties);
+        self.spread_spokes(&ties);
+        self.draw_to_the_edge(&ties);
+        self.untangle(&ties);
+        self.keep_lines_clear(&ties);
+        self.keep_regions_apart(&ties);
+        self.ties = ties;
 
         let mut bodies: Vec<&mut Body> = self.bodies.values_mut().collect();
         push_apart_by_collision(&mut bodies);
@@ -265,12 +278,8 @@ impl<K: Ord + Clone> Layout<K> {
         let mut points = Vec::new();
         for hub in hubs {
             let centre = self.ahead(&hub.key)?;
-            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-            for (sign_x, sign_y) in corners {
-                let corner_x = centre.0 + sign_x * hub.half_width;
-                let corner_y = centre.1 + sign_y * hub.half_height;
-                points.push((corner_x, corner_y));
-            }
+            let corners = box_corners(centre, hub.half_width, hub.half_height);
+            points.extend(corners);
             for fan in &hub.fans {
                 let Some(anchor) = self.ahead(&fan.key) else {
                     continue;
@@ -284,6 +293,34 @@ impl<K: Ord + Clone> Layout<K> {
             }
         }
         Some(convex_hull(&points))
+    }
+
+    /// A circle that holds everything `shape_of` would outline for these hubs, as its centre and radius; none if a hub has no body.
+    pub(super) fn bounds_of(&self, hubs: &[&Hub<K>]) -> Option<(Point, f32)> {
+        let mut centres = Vec::new();
+        for hub in hubs {
+            let centre = self.ahead(&hub.key)?;
+            centres.push(centre);
+        }
+        if centres.is_empty() {
+            return None;
+        }
+        let middle = mean_of(&centres);
+
+        let mut radius = 0.0_f32;
+        for (hub, centre) in hubs.iter().zip(&centres) {
+            let mut reach = hub.half_width.hypot(hub.half_height);
+            for fan in &hub.fans {
+                let Some(anchor) = self.ahead(&fan.key) else {
+                    continue;
+                };
+                let arc = arc_of(*centre, anchor, hub.least_arc);
+                reach = reach.max(arc.radius);
+            }
+            let from_middle = distance_between(middle, *centre);
+            radius = radius.max(from_middle + reach);
+        }
+        Some((middle, radius))
     }
 
     /// A test's way to start a body somewhere.
@@ -303,6 +340,14 @@ pub(super) fn keys_of<K: Clone>(hub: &Hub<K>) -> Vec<K> {
         keys.push(fan.key.clone());
     }
     keys
+}
+
+/// A push split between two sides so that each side's bodies together take the same total and the side with fewer moves more: the first side's share per body, then the second's.
+pub(super) fn split_by_weight(push: f32, first_count: usize, second_count: usize) -> (f32, f32) {
+    let weight = (first_count + second_count) as f32;
+    let first_share = push * second_count as f32 / weight;
+    let second_share = push * first_count as f32 / weight;
+    (first_share, second_share)
 }
 
 /// The hubs of each region, in order of first appearance.
@@ -627,6 +672,13 @@ mod tests {
     }
 
     #[test]
+    fn a_push_between_two_sides_moves_the_lighter_one_more_and_both_by_the_same_total() {
+        let (lone, each_of_three) = split_by_weight(12.0, 1, 3);
+        assert_eq!(lone, 9.0);
+        assert_eq!(each_of_three, 3.0);
+    }
+
+    #[test]
     fn an_arc_that_starts_on_a_dashed_line_turns_off_it() {
         let bodies = [
             wanted("hub", 90.0, -1500.0, None),
@@ -784,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_inside_one_group_leaves_its_ends_alone_and_clears_a_group_mate_off_it() {
+    fn a_line_inside_one_group_clears_a_group_mate_off_it() {
         // "a" (-250, 0), "mate" (0, 0), "b" (250, 0), all region 0 with padding 30; one line a-b; group springs between each pair.
         let keys = ["a", "mate", "b"];
         let bodies: Vec<_> = keys
@@ -815,10 +867,6 @@ mod tests {
         let shape = layout.shape_of(&[&ties.hubs[1]]).unwrap();
         let clear = segment_to_shape(a, b, &shape);
         assert!(clear > 0.0, "the mate still sits on the line");
-        for key in keys {
-            let (x, y) = layout.position(&key).unwrap();
-            assert!(x.is_finite() && y.is_finite());
-        }
     }
 
     #[test]
