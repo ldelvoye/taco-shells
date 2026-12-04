@@ -4,7 +4,7 @@ use taco_protocol::{
     AgentMap, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TabGroupId, TerminalId,
 };
 
-use super::geometry::Point;
+use super::geometry::{Point, arc_angles, arc_of, arc_point};
 use super::groups::{SceneGroup, groups_in};
 use super::layout::{Cluster, Layout, Spring, Wanted};
 
@@ -37,8 +37,6 @@ const TALK_STRENGTH: f32 = 0.25;
 const GROUP_GAP: f32 = 60.0;
 const GROUP_STRENGTH: f32 = 0.5;
 const MIN_ARC_RADIUS: f32 = 88.0;
-const MAX_ARC_STEP: f32 = 0.5;
-const ARC_GAP: f32 = 30.0;
 pub(crate) const UNNAMED_SUBAGENT: &str = "subagent";
 const DIGEST_WORDS: usize = 6;
 pub(crate) const CUT_MARK: &str = "…";
@@ -463,15 +461,12 @@ fn arc_dots(
     anchor: Point,
     least: f32,
 ) -> Vec<SceneDot> {
-    let reach = (anchor.0 - hub.0).hypot(anchor.1 - hub.1);
-    let radius = reach.max(least);
-    let mid = (anchor.1 - hub.1).atan2(anchor.0 - hub.0);
-    let step = MAX_ARC_STEP.min(ARC_GAP / radius);
-    let middle = (members.len() as f32 - 1.0) / 2.0;
+    let arc = arc_of(hub, anchor, least);
+    let angles = arc_angles(&arc, members.len());
 
     let mut dots = Vec::new();
-    for (index, member) in members.iter().enumerate() {
-        let angle = mid + (index as f32 - middle) * step;
+    for (member, angle) in members.iter().zip(angles) {
+        let place = arc_point(hub, &arc, angle);
         let label = match &member.description {
             Some(description) => description.clone(),
             None => UNNAMED_SUBAGENT.to_string(),
@@ -479,8 +474,8 @@ fn arc_dots(
         dots.push(SceneDot {
             terminal: terminal.clone(),
             id: member.id.clone(),
-            x: hub.0 + radius * angle.cos(),
-            y: hub.1 + radius * angle.sin(),
+            x: place.0,
+            y: place.1,
             running: member.running,
             label,
             label_on_left: angle.cos() < 0.0,
@@ -608,6 +603,7 @@ fn talk_links(
 
 #[cfg(test)]
 mod tests {
+    use super::super::geometry::{ARC_GAP, MAX_ARC_STEP};
     use super::*;
     use taco_protocol::{MapAgent, MapMessage, MapSubagent, MapTalk};
 

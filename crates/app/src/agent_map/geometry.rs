@@ -1,3 +1,8 @@
+// The room one dot takes along its arc.
+pub(crate) const ARC_GAP: f32 = 30.0;
+// The widest angle between two neighbouring dots, for arcs close to their agent.
+pub(crate) const MAX_ARC_STEP: f32 = 0.5;
+
 pub(crate) type Point = (f32, f32);
 
 /// One rounded corner of an outline: a straight run to `enter`, then a curve bending at `at` to `leave`.
@@ -6,6 +11,14 @@ pub(crate) struct Corner {
     pub(crate) enter: Point,
     pub(crate) at: Point,
     pub(crate) leave: Point,
+}
+
+/// An arc of dots around an agent: its radius, the angle of its middle, and the angle between neighbours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Arc {
+    pub(crate) radius: f32,
+    pub(crate) middle: f32,
+    pub(crate) step: f32,
 }
 
 /// The corners of a convex hull, rounded so each curve stays within `depth` of its point and no cut is longer than `most`.
@@ -134,6 +147,113 @@ pub(crate) fn is_inside(outline: &[Point], place: Point) -> bool {
     true
 }
 
+/// The arc a batch is drawn on, from its agent's place, its own body's place and the least radius allowed.
+pub(crate) fn arc_of(hub: Point, anchor: Point, least: f32) -> Arc {
+    let reach = (anchor.0 - hub.0).hypot(anchor.1 - hub.1);
+    let radius = reach.max(least);
+    let middle = (anchor.1 - hub.1).atan2(anchor.0 - hub.0);
+    let step = MAX_ARC_STEP.min(ARC_GAP / radius);
+    Arc {
+        radius,
+        middle,
+        step,
+    }
+}
+
+/// The angle of each of `count` dots on an arc, in order.
+pub(crate) fn arc_angles(arc: &Arc, count: usize) -> Vec<f32> {
+    let middle_index = (count as f32 - 1.0) / 2.0;
+    let mut angles = Vec::new();
+    for index in 0..count {
+        let angle = arc.middle + (index as f32 - middle_index) * arc.step;
+        angles.push(angle);
+    }
+    angles
+}
+
+/// The point at an angle on an arc around a hub.
+pub(crate) fn arc_point(hub: Point, arc: &Arc, angle: f32) -> Point {
+    let x = hub.0 + arc.radius * angle.cos();
+    let y = hub.1 + arc.radius * angle.sin();
+    (x, y)
+}
+
+/// Half the angle an arc of `count` dots spans.
+#[allow(dead_code)]
+pub(crate) fn arc_half_width(arc: &Arc, count: usize) -> f32 {
+    let gaps = count.saturating_sub(1) as f32;
+    gaps * arc.step / 2.0
+}
+
+/// The widest gap any edge of either convex shape can prove, and the unit direction from the first to the second across it; negative when they overlap.
+#[allow(dead_code)]
+pub(crate) fn gap_between(first: &[Point], second: &[Point]) -> (f32, Point) {
+    let mut best_gap = f32::NEG_INFINITY;
+    let mut best_way = (1.0, 0.0);
+    let sides = [(first, second, 1.0_f32), (second, first, -1.0_f32)];
+    for (owner, other, sign) in sides {
+        let centre = mean_of(owner);
+        for (index, a) in owner.iter().enumerate() {
+            let b = owner[(index + 1) % owner.len()];
+            let mut normal = (b.1 - a.1, -(b.0 - a.0));
+            let length = normal.0.hypot(normal.1);
+            if length == 0.0 {
+                continue;
+            }
+            normal = (normal.0 / length, normal.1 / length);
+            let inward = (centre.0 - a.0) * normal.0 + (centre.1 - a.1) * normal.1;
+            if inward > 0.0 {
+                normal = (-normal.0, -normal.1);
+            }
+            let mut least = f32::INFINITY;
+            for vertex in other {
+                let offset = (vertex.0 - a.0) * normal.0 + (vertex.1 - a.1) * normal.1;
+                least = least.min(offset);
+            }
+            if least > best_gap {
+                best_gap = least;
+                best_way = (normal.0 * sign, normal.1 * sign);
+            }
+        }
+    }
+    (best_gap, best_way)
+}
+
+/// Whether two segments cross.
+pub(crate) fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let d1 = turn(a, b, c);
+    let d2 = turn(a, b, d);
+    let d3 = turn(c, d, a);
+    let d4 = turn(c, d, b);
+    let splits_cd = (d1 > 0.0) != (d2 > 0.0);
+    let splits_ab = (d3 > 0.0) != (d4 > 0.0);
+    splits_cd && splits_ab
+}
+
+/// How far a segment stays from a convex shape; zero when it runs through it.
+#[allow(dead_code)]
+pub(crate) fn segment_to_shape(a: Point, b: Point, shape: &[Point]) -> f32 {
+    if is_inside(shape, a) || is_inside(shape, b) {
+        return 0.0;
+    }
+    let mut best = f32::INFINITY;
+    for (index, c) in shape.iter().enumerate() {
+        let d = shape[(index + 1) % shape.len()];
+        if segments_cross(a, b, *c, d) {
+            return 0.0;
+        }
+        let on_line = nearest_on_segment(a, b, *c);
+        let corner_off_line = distance_between(on_line, *c);
+        best = best.min(corner_off_line);
+        for end in [a, b] {
+            let on_edge = nearest_on_segment(*c, d, end);
+            let end_off_edge = distance_between(on_edge, end);
+            best = best.min(end_off_edge);
+        }
+    }
+    best
+}
+
 fn turn(origin: Point, a: Point, b: Point) -> f32 {
     (a.0 - origin.0) * (b.1 - origin.1) - (a.1 - origin.1) * (b.0 - origin.0)
 }
@@ -169,6 +289,46 @@ mod tests {
         let pair = [(3.0, 1.0), (8.0, 4.0)];
         assert_eq!(convex_hull(&pair), pair.to_vec());
         assert_eq!(convex_hull(&[]), Vec::<Point>::new());
+    }
+
+    #[test]
+    fn the_gap_between_two_shapes_points_from_the_first_and_is_negative_when_they_overlap() {
+        let square = |x: f32, y: f32| {
+            convex_hull(&[(x, y), (x + 10.0, y), (x + 10.0, y + 10.0), (x, y + 10.0)])
+        };
+        let (apart, way) = gap_between(&square(0.0, 0.0), &square(25.0, 0.0));
+        assert!((apart - 15.0).abs() < 1e-3);
+        assert!((way.0 - 1.0).abs() < 1e-3 && way.1.abs() < 1e-3);
+
+        let (overlap, _) = gap_between(&square(0.0, 0.0), &square(6.0, 2.0));
+        assert!((overlap + 4.0).abs() < 1e-3);
+
+        // A plus sign: neither shape holds a corner of the other, and they still overlap.
+        let upright = convex_hull(&[(-5.0, -50.0), (5.0, -50.0), (5.0, 50.0), (-5.0, 50.0)]);
+        let flat = convex_hull(&[(-50.0, -5.0), (50.0, -5.0), (50.0, 5.0), (-50.0, 5.0)]);
+        let (crossed, _) = gap_between(&upright, &flat);
+        assert!(crossed < 0.0);
+    }
+
+    #[test]
+    fn a_segment_through_a_shape_is_at_no_distance_and_one_beside_it_at_its_nearest_approach() {
+        let square = convex_hull(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        assert_eq!(segment_to_shape((-5.0, 5.0), (15.0, 5.0), &square), 0.0);
+        assert_eq!(segment_to_shape((2.0, 2.0), (30.0, 2.0), &square), 0.0);
+        let beside = segment_to_shape((-5.0, 14.0), (15.0, 14.0), &square);
+        assert!((beside - 4.0).abs() < 1e-3);
+        assert!(segments_cross(
+            (0.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (10.0, 0.0)
+        ));
+        assert!(!segments_cross(
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (0.0, 5.0),
+            (10.0, 5.0)
+        ));
     }
 
     #[test]
