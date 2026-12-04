@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::geometry::{
-    Point, convex_hull, distance_between, is_inside, mean_of, nearest_on_outline,
-};
+use super::geometry::{Point, arc_angles, arc_of, arc_point, convex_hull};
+
+mod regions;
 
 // Tuned by eye against the approved mockup, which ran d3-force with these values.
 const HEAT_AT_WAKE: f32 = 0.7;
@@ -14,9 +14,6 @@ const DRAG: f32 = 0.6;
 const CENTRE_PULL_X: f32 = 0.04;
 const CENTRE_PULL_Y: f32 = 0.07;
 const COLLISION_STRENGTH: f32 = 0.7;
-// Wider than the padding a group's region is drawn with, so an outsider stays clear of it.
-const CLUSTER_MARGIN: f32 = 38.0;
-const CLUSTER_STRENGTH: f32 = 0.175;
 const NEW_BODY_DISTANCE: f32 = 60.0;
 const GOLDEN_ANGLE: f32 = 2.399_963;
 const SMALLEST_DISTANCE: f32 = 1e-3;
@@ -53,10 +50,36 @@ pub(crate) struct Spring<K> {
     pub(crate) strength: f32,
 }
 
-/// Bodies that belong together and keep the others out.
+/// One dashed line's two agents.
+pub(crate) type Line<K> = (K, K);
+
+/// A batch of subagents around a hub: its body and how many dots it draws.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Cluster<K> {
-    pub(crate) bodies: Vec<K>,
+pub(crate) struct Fan<K> {
+    pub(crate) key: K,
+    pub(crate) count: usize,
+}
+
+/// An agent as the rules see it: its box, its fans, and the region it moves with.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Hub<K> {
+    pub(crate) key: K,
+    pub(crate) half_width: f32,
+    pub(crate) half_height: f32,
+    /// The least radius its arcs are drawn at.
+    pub(crate) least_arc: f32,
+    pub(crate) fans: Vec<Fan<K>>,
+    /// Hubs with the same number share a region.
+    pub(crate) region: usize,
+    /// How far the region is painted beyond its members; zero when it has no outline.
+    pub(crate) padding: f32,
+}
+
+/// What the rules about shapes and lines know of the map.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Ties<K> {
+    pub(crate) hubs: Vec<Hub<K>>,
+    pub(crate) lines: Vec<Line<K>>,
 }
 
 /// Bodies by key, the springs between them, and how much the layout still has to move.
@@ -64,7 +87,7 @@ pub(crate) struct Cluster<K> {
 pub(crate) struct Layout<K: Ord + Clone> {
     bodies: BTreeMap<K, Body>,
     springs: Vec<Spring<K>>,
-    clusters: Vec<Cluster<K>>,
+    ties: Ties<K>,
     heat: f32,
 }
 
@@ -74,18 +97,16 @@ impl<K: Ord + Clone> Layout<K> {
         Self {
             bodies: BTreeMap::new(),
             springs: Vec::new(),
-            clusters: Vec::new(),
+            ties: Ties {
+                hubs: Vec::new(),
+                lines: Vec::new(),
+            },
             heat: 0.0,
         }
     }
 
-    /// Makes the bodies, springs and clusters these; a body already there keeps its place, and any change wakes the layout.
-    pub(crate) fn sync(
-        &mut self,
-        wanted: &[Wanted<K>],
-        springs: Vec<Spring<K>>,
-        clusters: Vec<Cluster<K>>,
-    ) {
+    /// Makes the bodies, springs and ties these; a body already there keeps its place, and any change wakes the layout.
+    pub(crate) fn sync(&mut self, wanted: &[Wanted<K>], springs: Vec<Spring<K>>, ties: Ties<K>) {
         let mut changed = false;
 
         let kept: BTreeSet<&K> = wanted.iter().map(|one| &one.key).collect();
@@ -120,8 +141,8 @@ impl<K: Ord + Clone> Layout<K> {
             changed = true;
         }
 
-        if self.clusters != clusters {
-            self.clusters = clusters;
+        if self.ties != ties {
+            self.ties = ties;
             changed = true;
         }
 
@@ -142,7 +163,7 @@ impl<K: Ord + Clone> Layout<K> {
         let mut bodies: Vec<&mut Body> = self.bodies.values_mut().collect();
         push_apart_by_charge(&mut bodies, heat);
         pull_to_centre(&mut bodies, heat);
-        self.keep_clusters_apart();
+        self.keep_regions_apart();
 
         let mut bodies: Vec<&mut Body> = self.bodies.values_mut().collect();
         push_apart_by_collision(&mut bodies);
@@ -213,60 +234,82 @@ impl<K: Ord + Clone> Layout<K> {
         }
     }
 
-    fn keep_clusters_apart(&mut self) {
-        for cluster in &self.clusters {
-            let mut places = Vec::new();
-            for key in &cluster.bodies {
-                if let Some(body) = self.bodies.get(key) {
-                    places.push((body.x, body.y));
-                }
-            }
-            if places.is_empty() {
-                continue;
-            }
-            let hull = convex_hull(&places);
-            let centre = mean_of(&places);
+    /// Where a body will be after this step.
+    pub(super) fn ahead(&self, key: &K) -> Option<Point> {
+        let body = self.bodies.get(key)?;
+        Some((body.x + body.velocity_x, body.y + body.velocity_y))
+    }
 
-            for (key, body) in self.bodies.iter_mut() {
-                if cluster.bodies.contains(key) {
+    /// Adds a push to the velocity of each of these bodies that exists.
+    pub(super) fn nudge(&mut self, keys: &[K], push: Point) {
+        for key in keys {
+            if let Some(body) = self.bodies.get_mut(key) {
+                body.velocity_x += push.0;
+                body.velocity_y += push.1;
+            }
+        }
+    }
+
+    /// The convex outline of these hubs' box corners and dots, where they will be after this step; none if a hub has no body.
+    pub(super) fn shape_of(&self, hubs: &[&Hub<K>]) -> Option<Vec<Point>> {
+        let mut points = Vec::new();
+        for hub in hubs {
+            let centre = self.ahead(&hub.key)?;
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+            for (sign_x, sign_y) in corners {
+                let corner_x = centre.0 + sign_x * hub.half_width;
+                let corner_y = centre.1 + sign_y * hub.half_height;
+                points.push((corner_x, corner_y));
+            }
+            for fan in &hub.fans {
+                let Some(anchor) = self.ahead(&fan.key) else {
                     continue;
-                }
-                let at = (body.x, body.y);
-                let clear = CLUSTER_MARGIN + body.radius;
-                if let Some((push_x, push_y)) = push_out_of(&hull, centre, at, clear) {
-                    body.velocity_x += push_x;
-                    body.velocity_y += push_y;
+                };
+                let arc = arc_of(centre, anchor, hub.least_arc);
+                let angles = arc_angles(&arc, fan.count);
+                for angle in angles {
+                    let dot = arc_point(centre, &arc, angle);
+                    points.push(dot);
                 }
             }
+        }
+        Some(convex_hull(&points))
+    }
+
+    /// A test's way to start a body somewhere.
+    #[cfg(test)]
+    pub(crate) fn put(&mut self, key: &K, x: f32, y: f32) {
+        if let Some(body) = self.bodies.get_mut(key) {
+            body.x = x;
+            body.y = y;
         }
     }
 }
 
-fn push_out_of(hull: &[Point], centre: Point, at: Point, clear: f32) -> Option<Point> {
-    let nearest = nearest_on_outline(hull, at);
-    let to_edge = distance_between(nearest, at);
-    let mut from = nearest;
-    let mut size = clear - to_edge;
-    // From inside, the way out is away from the cluster's middle, and the push grows with the depth.
-    if is_inside(hull, at) {
-        from = centre;
-        size = clear + to_edge;
-    } else if to_edge >= clear {
-        return None;
+/// A hub's own body and its fans' bodies.
+pub(super) fn keys_of<K: Clone>(hub: &Hub<K>) -> Vec<K> {
+    let mut keys = vec![hub.key.clone()];
+    for fan in &hub.fans {
+        keys.push(fan.key.clone());
     }
-    Some(push_from(from, at, size, (1.0, 0.0)))
+    keys
 }
 
-fn push_from(from: Point, at: Point, size: f32, fallback: Point) -> Point {
-    let dx = at.0 - from.0;
-    let dy = at.1 - from.1;
-    let apart = dx.hypot(dy);
-    let mut unit = fallback;
-    if apart > 0.0 {
-        unit = (dx / apart, dy / apart);
+/// The hubs of each region, in order of first appearance.
+pub(super) fn regions_of<K>(hubs: &[Hub<K>]) -> Vec<Vec<&Hub<K>>> {
+    let mut numbers: Vec<usize> = Vec::new();
+    let mut regions: Vec<Vec<&Hub<K>>> = Vec::new();
+    for hub in hubs {
+        let known = numbers.iter().position(|number| *number == hub.region);
+        match known {
+            Some(index) => regions[index].push(hub),
+            None => {
+                numbers.push(hub.region);
+                regions.push(vec![hub]);
+            }
+        }
     }
-    let push = size * CLUSTER_STRENGTH;
-    (unit.0 * push, unit.1 * push)
+    regions
 }
 
 fn push_apart_by_charge(bodies: &mut [&mut Body], heat: f32) {
@@ -319,6 +362,7 @@ fn push_apart_by_collision(bodies: &mut [&mut Body]) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::geometry::gap_between;
     use super::*;
 
     fn wanted(
@@ -344,6 +388,18 @@ mod tests {
         }
     }
 
+    fn hub(key: &'static str, region: usize, padding: f32) -> Hub<&'static str> {
+        Hub {
+            key,
+            half_width: 50.0,
+            half_height: 15.0,
+            least_arc: 88.0,
+            fans: Vec::new(),
+            region,
+            padding,
+        }
+    }
+
     fn distance(layout: &Layout<&'static str>, a: &'static str, b: &'static str) -> f32 {
         let (ax, ay) = layout.position(&a).unwrap();
         let (bx, by) = layout.position(&b).unwrap();
@@ -354,7 +410,7 @@ mod tests {
     fn two_bodies_on_a_spring_come_to_rest_about_its_length_apart() {
         let mut layout = Layout::new();
         let bodies = [wanted("a", 10.0, 0.0, None), wanted("b", 10.0, 0.0, None)];
-        layout.sync(&bodies, vec![spring("a", "b", 100.0)], Vec::new());
+        layout.sync(&bodies, vec![spring("a", "b", 100.0)], Ties::default());
         layout.settle(1000);
 
         assert!(layout.at_rest());
@@ -370,7 +426,7 @@ mod tests {
             .map(|key| wanted(key, 30.0, -30.0, None))
             .collect();
         let mut layout = Layout::new();
-        layout.sync(&bodies, Vec::new(), Vec::new());
+        layout.sync(&bodies, Vec::new(), Ties::default());
         layout.settle(1000);
 
         for (index, a) in keys.iter().enumerate() {
@@ -389,17 +445,18 @@ mod tests {
             wanted("b", 10.0, -30.0, None),
         ];
         let springs = vec![spring("a", "b", 80.0)];
-        layout.sync(&two, springs.clone(), Vec::new());
+        layout.sync(&two, springs.clone(), Ties::default());
         layout.settle(1000);
         assert!(layout.at_rest());
 
-        layout.sync(&two, springs.clone(), Vec::new());
+        layout.sync(&two, springs.clone(), Ties::default());
         assert!(layout.at_rest());
 
-        let clusters = vec![Cluster {
-            bodies: vec!["a", "b"],
-        }];
-        layout.sync(&two, springs.clone(), clusters.clone());
+        let ties = Ties {
+            hubs: vec![hub("a", 0, 30.0), hub("b", 0, 30.0)],
+            lines: Vec::new(),
+        };
+        layout.sync(&two, springs.clone(), ties.clone());
         assert!(!layout.at_rest());
         layout.settle(1000);
         assert!(layout.at_rest());
@@ -411,7 +468,7 @@ mod tests {
             two[1].clone(),
             wanted("c", 10.0, -30.0, Some("a")),
         ];
-        layout.sync(&three, springs, clusters);
+        layout.sync(&three, springs, ties);
 
         assert_eq!(layout.position(&"a"), Some(a_before));
         assert_eq!(layout.position(&"b"), Some(b_before));
@@ -438,7 +495,7 @@ mod tests {
         ];
         let build = || {
             let mut layout = Layout::new();
-            layout.sync(&bodies, springs.clone(), Vec::new());
+            layout.sync(&bodies, springs.clone(), Ties::default());
             layout.settle(1000);
             layout
         };
@@ -459,12 +516,12 @@ mod tests {
             wanted("c", 10.0, -30.0, None),
         ];
         let chain = vec![spring("a", "b", 80.0), spring("b", "c", 80.0)];
-        layout.sync(&three, chain, Vec::new());
+        layout.sync(&three, chain, Ties::default());
         layout.settle(1000);
 
         let two = [three[0].clone(), three[1].clone()];
         let springs = vec![spring("a", "b", 80.0), spring("b", "gone", 80.0)];
-        layout.sync(&two, springs.clone(), Vec::new());
+        layout.sync(&two, springs.clone(), Ties::default());
 
         assert_eq!(layout.position(&"c"), None);
         layout.settle(1000);
@@ -472,51 +529,58 @@ mod tests {
         assert!(layout.at_rest());
 
         let one = [three[0].clone()];
-        layout.sync(&one, springs, Vec::new());
+        layout.sync(&one, springs, Ties::default());
         assert!(!layout.at_rest());
     }
 
     #[test]
-    fn a_body_outside_a_cluster_is_pushed_out_of_it() {
-        let members = ["a", "b", "c"];
-        let mut bodies: Vec<_> = members
+    fn two_regions_locked_in_a_cross_come_apart() {
+        let keys = ["north", "south", "west", "east"];
+        let bodies: Vec<_> = keys
             .iter()
-            .map(|key| wanted(key, 20.0, -30.0, None))
+            .map(|key| wanted(key, 90.0, -1500.0, None))
             .collect();
-        bodies.push(wanted("d", 20.0, -30.0, Some("b")));
         let springs = vec![
-            spring("a", "b", 80.0),
-            spring("b", "c", 80.0),
-            spring("a", "c", 160.0),
+            spring("north", "south", 160.0),
+            spring("west", "east", 160.0),
         ];
-        let mut layout = Layout::new();
-        let cluster = Cluster {
-            bodies: members.to_vec(),
+        let ties = Ties {
+            hubs: vec![
+                hub("north", 0, 30.0),
+                hub("south", 0, 30.0),
+                hub("west", 1, 30.0),
+                hub("east", 1, 30.0),
+            ],
+            lines: Vec::new(),
         };
-        layout.sync(&bodies, springs, vec![cluster]);
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties.clone());
+        layout.put(&"north", 0.0, -250.0);
+        layout.put(&"south", 0.0, 250.0);
+        layout.put(&"west", -250.0, 0.0);
+        layout.put(&"east", 250.0, 0.0);
         layout.settle(1000);
 
-        let mut places = Vec::new();
-        for key in members {
-            places.push(layout.position(&key).unwrap());
-        }
-        let hull = convex_hull(&places);
-        let centre = mean_of(&places);
-        let outsider = layout.position(&"d").unwrap();
+        let upright = layout.shape_of(&[&ties.hubs[0], &ties.hubs[1]]).unwrap();
+        let flat = layout.shape_of(&[&ties.hubs[2], &ties.hubs[3]]).unwrap();
+        let (apart, _) = gap_between(&upright, &flat);
+        assert!(apart >= 60.0, "the regions ended {apart} apart");
+        assert!(distance(&layout, "north", "south") < 300.0);
+        assert!(distance(&layout, "west", "east") < 300.0);
+    }
 
-        assert!(!is_inside(&hull, outsider));
-        let nearest = nearest_on_outline(&hull, outsider);
-        let off_the_shape = distance_between(nearest, outsider);
-        assert!(off_the_shape >= 20.0, "d is {off_the_shape} off the shape");
-
-        let outsider_reach = distance_between(centre, outsider);
-        let mut farthest = 0.0_f32;
-        for place in &places {
-            farthest = farthest.max(distance_between(centre, *place));
-        }
-        assert!(
-            outsider_reach < farthest,
-            "d is {outsider_reach} from the centre, the farthest member {farthest}"
-        );
+    #[test]
+    fn a_tie_to_a_body_that_is_not_there_is_skipped() {
+        let bodies = [wanted("a", 90.0, -1500.0, None)];
+        let ties = Ties {
+            hubs: vec![hub("a", 0, 30.0), hub("gone", 1, 30.0)],
+            lines: vec![("a", "gone")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, Vec::new(), ties);
+        layout.settle(1000);
+        assert!(layout.at_rest());
+        let (x, y) = layout.position(&"a").unwrap();
+        assert!(x.is_finite() && y.is_finite());
     }
 }

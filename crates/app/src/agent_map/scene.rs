@@ -5,8 +5,8 @@ use taco_protocol::{
 };
 
 use super::geometry::{Point, arc_angles, arc_of, arc_point};
-use super::groups::{SceneGroup, groups_in};
-use super::layout::{Cluster, Layout, Spring, Wanted};
+use super::groups::{GROUP_PADDING, SceneGroup, groups_in};
+use super::layout::{Fan, Hub, Layout, Line, Spring, Ties, Wanted};
 
 pub(crate) const BOX_MIN_WIDTH: f32 = 72.0;
 pub(crate) const BOX_MAX_WIDTH: f32 = 320.0;
@@ -150,11 +150,11 @@ pub(crate) struct Scene {
     pub(crate) groups: Vec<SceneGroup>,
 }
 
-/// What the layout simulates for a map: its bodies, the springs between them, and which bodies belong together.
+/// What the layout simulates for a map: its bodies, the springs between them, and the shapes and lines its rules read.
 pub(crate) struct Bodies {
     pub(crate) wanted: Vec<Wanted<BodyKey>>,
     pub(crate) springs: Vec<Spring<BodyKey>>,
-    pub(crate) clusters: Vec<Cluster<BodyKey>>,
+    pub(crate) ties: Ties<BodyKey>,
 }
 
 impl From<BoxKey> for BodyKey {
@@ -166,10 +166,13 @@ impl From<BoxKey> for BodyKey {
     }
 }
 
-/// The bodies, springs and clusters the layout needs for this map and these boxes.
+/// The bodies, springs and ties the layout needs for this map and these boxes.
 pub(crate) fn bodies_for(map: &AgentMap, boxes: &[AgentBox]) -> Bodies {
     let mut wanted = Vec::new();
     let mut springs = Vec::new();
+    let mut hubs = Vec::new();
+    let mut lines = Vec::new();
+    let members = members_by_group(boxes);
 
     for one in boxes {
         wanted.push(Wanted {
@@ -178,21 +181,29 @@ pub(crate) fn bodies_for(map: &AgentMap, boxes: &[AgentBox]) -> Bodies {
             charge: HUB_CHARGE,
             near: None,
         });
+        let hub = hub_for(one, map, boxes, &members, hubs.len());
+        hubs.push(hub);
     }
     for agent in &map.agents {
         if let Some(reach) = extra_reach(boxes, &agent.terminal) {
             add_batches(agent, reach, &mut wanted, &mut springs);
         }
     }
-    add_talks(map, boxes, &mut wanted, &mut springs);
+    add_talks(
+        map,
+        boxes,
+        &mut wanted,
+        &mut springs,
+        &mut hubs,
+        &mut lines,
+        members.len(),
+    );
 
-    let members = members_by_group(boxes);
     add_group_springs(&members, &mut springs);
-    let clusters = clusters_of(&members, &wanted);
     Bodies {
         wanted,
         springs,
-        clusters,
+        ties: Ties { hubs, lines },
     }
 }
 
@@ -278,6 +289,53 @@ fn batch_key(terminal: &TerminalId, id: &BatchId) -> BodyKey {
     }
 }
 
+fn hub_for(
+    one: &AgentBox,
+    map: &AgentMap,
+    boxes: &[AgentBox],
+    members: &[Vec<&AgentBox>],
+    placed: usize,
+) -> Hub<BodyKey> {
+    let mut fans = Vec::new();
+    let mut least_arc = MIN_ARC_RADIUS;
+    let own = map
+        .agents
+        .iter()
+        .find(|agent| agent.terminal == one.terminal);
+    if let Some(agent) = own
+        && let Some(reach) = extra_reach(boxes, &agent.terminal)
+    {
+        least_arc += reach;
+        for (id, subagents) in batches_of(agent) {
+            fans.push(Fan {
+                key: batch_key(&agent.terminal, &id),
+                count: subagents.len(),
+            });
+        }
+    }
+
+    let mut region = members.len() + placed;
+    let mut padding = 0.0;
+    if one.group.is_some() {
+        let position = members
+            .iter()
+            .position(|group| group.iter().any(|member| member.terminal == one.terminal));
+        if let Some(index) = position {
+            region = index;
+            padding = GROUP_PADDING;
+        }
+    }
+    Hub {
+        key: BodyKey::Agent(one.terminal.clone()),
+        half_width: box_width(&one.name) / 2.0,
+        half_height: BOX_HEIGHT / 2.0,
+        least_arc,
+        fans,
+        region,
+        padding,
+    }
+}
+
 fn add_batches(
     agent: &MapAgent,
     reach: f32,
@@ -313,6 +371,9 @@ fn add_talks(
     boxes: &[AgentBox],
     wanted: &mut Vec<Wanted<BodyKey>>,
     springs: &mut Vec<Spring<BodyKey>>,
+    hubs: &mut Vec<Hub<BodyKey>>,
+    lines: &mut Vec<Line<BodyKey>>,
+    group_count: usize,
 ) {
     for talk in &map.talks {
         if !is_boxed(boxes, &talk.terminal) {
@@ -335,7 +396,18 @@ fn add_talks(
                 charge: OUTSIDE_CHARGE,
                 near: Some(hub.clone()),
             });
+            let own_region = group_count + hubs.len();
+            hubs.push(Hub {
+                key: peer.clone(),
+                half_width: box_width(label) / 2.0,
+                half_height: BOX_HEIGHT / 2.0,
+                least_arc: MIN_ARC_RADIUS,
+                fans: Vec::new(),
+                region: own_region,
+                padding: 0.0,
+            });
         }
+        lines.push((hub.clone(), peer.clone()));
         springs.push(Spring {
             from: hub,
             to: peer,
@@ -378,26 +450,6 @@ fn add_group_springs(members: &[Vec<&AgentBox>], springs: &mut Vec<Spring<BodyKe
             }
         }
     }
-}
-
-fn clusters_of(members: &[Vec<&AgentBox>], wanted: &[Wanted<BodyKey>]) -> Vec<Cluster<BodyKey>> {
-    let mut clusters = Vec::new();
-    for group in members {
-        let mut bodies = Vec::new();
-        for one in group {
-            bodies.push(BodyKey::Agent(one.terminal.clone()));
-            for body in wanted {
-                let BodyKey::Batch { terminal, .. } = &body.key else {
-                    continue;
-                };
-                if *terminal == one.terminal {
-                    bodies.push(body.key.clone());
-                }
-            }
-        }
-        clusters.push(Cluster { bodies });
-    }
-    clusters
 }
 
 fn boxes_in(boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<SceneBox> {
@@ -603,7 +655,9 @@ fn talk_links(
 
 #[cfg(test)]
 mod tests {
-    use super::super::geometry::{ARC_GAP, MAX_ARC_STEP};
+    use super::super::geometry::{
+        ARC_GAP, MAX_ARC_STEP, convex_hull, is_inside, nearest_on_outline,
+    };
     use super::*;
     use taco_protocol::{MapAgent, MapMessage, MapSubagent, MapTalk};
 
@@ -654,7 +708,7 @@ mod tests {
     fn settled(map: &AgentMap, boxes: &[AgentBox]) -> Scene {
         let bodies = bodies_for(map, boxes);
         let mut layout = Layout::new();
-        layout.sync(&bodies.wanted, bodies.springs, bodies.clusters);
+        layout.sync(&bodies.wanted, bodies.springs, bodies.ties);
         layout.settle(2000);
         scene_of(map, boxes, &layout)
     }
@@ -894,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn grouped_agents_get_springs_sized_by_their_boxes_and_a_cluster_per_group() {
+    fn grouped_agents_get_springs_sized_by_their_boxes_and_a_region_per_group() {
         let in_group = |id: &str, place: usize| {
             Some(BoxGroup {
                 id: TabGroupId(id.to_string()),
@@ -940,20 +994,29 @@ mod tests {
         let halves = box_width(long_name) / 2.0 + box_width("t2") / 2.0;
         assert_eq!(only.length, GROUP_GAP + halves);
 
-        assert_eq!(bodies.clusters.len(), 2);
+        let hubs = &bodies.ties.hubs;
+        let hub_of = |name: &str| {
+            let key = BodyKey::Agent(terminal(name));
+            hubs.iter().find(|one| one.key == key).unwrap()
+        };
+        assert_eq!(hub_of("t1").region, hub_of("t2").region);
+        assert_eq!(hub_of("t1").padding, GROUP_PADDING);
+        assert_eq!(hub_of("t2").padding, GROUP_PADDING);
+        assert_ne!(hub_of("t3").region, hub_of("t1").region);
+        assert_ne!(hub_of("t4").region, hub_of("t3").region);
+        assert_eq!(hub_of("t4").padding, 0.0);
         let batch = BodyKey::Batch {
             terminal: terminal("t1"),
             parent: None,
             batch: 0,
         };
-        let billing = vec![
-            BodyKey::Agent(terminal("t1")),
-            batch,
-            BodyKey::Agent(terminal("t2")),
-        ];
-        assert_eq!(bodies.clusters[0].bodies, billing);
-        let solo = vec![BodyKey::Agent(terminal("t3"))];
-        assert_eq!(bodies.clusters[1].bodies, solo);
+        let fan_keys: Vec<_> = hub_of("t1")
+            .fans
+            .iter()
+            .map(|fan| fan.key.clone())
+            .collect();
+        assert_eq!(fan_keys, vec![batch]);
+        assert!(hub_of("t2").fans.is_empty());
 
         let scene = settled(&map, &boxes);
         let group_of = |name: &str| {
@@ -964,6 +1027,43 @@ mod tests {
         assert_eq!(group_of("t1").as_deref(), Some("billing"));
         assert_eq!(group_of("t3").as_deref(), Some("solo"));
         assert_eq!(group_of("t4"), None);
+    }
+
+    #[test]
+    fn an_outside_agent_ends_clear_of_the_region_of_the_agent_it_talks_to() {
+        let group = BoxGroup {
+            id: TabGroupId("g".to_string()),
+            name: "g".to_string(),
+            place: 0,
+        };
+        let mut first = agent_box("t1");
+        first.group = Some(group.clone());
+        let mut second = agent_box("t2");
+        second.group = Some(group);
+        let map = AgentMap {
+            agents: Vec::new(),
+            talks: vec![talk("t1", MapPeer::Outside("visitor".to_string()), 1)],
+        };
+        let scene = settled(&map, &[first, second]);
+        let visitor = scene
+            .boxes
+            .iter()
+            .find(|one| one.key == BoxKey::Outside("visitor".to_string()))
+            .unwrap();
+        let mut corners = Vec::new();
+        for one in scene.boxes.iter().filter(|one| one.group.is_some()) {
+            for (sign_x, sign_y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                corners.push((
+                    one.x + sign_x * one.width / 2.0,
+                    one.y + sign_y * BOX_HEIGHT / 2.0,
+                ));
+            }
+        }
+        let region = convex_hull(&corners);
+        let nearest = nearest_on_outline(&region, (visitor.x, visitor.y));
+        let off = apart(nearest, (visitor.x, visitor.y));
+        assert!(!is_inside(&region, (visitor.x, visitor.y)));
+        assert!(off >= GROUP_PADDING, "the visitor is {off} from the region");
     }
 
     #[test]
