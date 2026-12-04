@@ -9,7 +9,7 @@ use taco_protocol::{
 use crate::asking::{context_text, nudge_text};
 use crate::board::{NowLine, Seen, Sharing, TerminalBoard, merged_shared};
 use crate::history::{History, Joined, SessionKey, page_across, placed, shown_entry};
-use crate::log::{Log, Page, line_of};
+use crate::log::{Log, PAGE, Page, line_of};
 use crate::outbound::Outbound;
 use crate::storage::Storage;
 
@@ -87,9 +87,8 @@ impl Activity {
         out: &mut Vec<Outbound>,
     ) -> Option<String> {
         let joined = self.history_of(terminal).start(session);
-        self.lift_cleared_mark(storage, session);
         if source == StartSource::Cleared {
-            self.mark_cleared_before(storage, terminal, session, now_ms);
+            self.mark_previous_cleared(storage, terminal, session, now_ms);
         }
         self.reload_if_joined(storage, terminal, session, joined, Some(session), out);
         let started = ActivityKind::SessionStarted { source };
@@ -179,6 +178,7 @@ impl Activity {
         vec![Outbound::Activity(event)]
     }
 
+    // Closing a terminal deletes no file: only what no open terminal shows leaves memory.
     pub(crate) fn terminal_exited(&mut self, terminal: &TerminalId) {
         self.histories.remove(terminal);
         if self.watched.as_ref() == Some(terminal) {
@@ -365,7 +365,8 @@ impl Activity {
         write_board(storage, session, board);
     }
 
-    fn mark_cleared_before(
+    // A clear ends the session shown just before the one it starts.
+    fn mark_previous_cleared(
         &mut self,
         storage: &mut dyn Storage,
         terminal: &TerminalId,
@@ -433,11 +434,31 @@ impl Activity {
                 complete: true,
             };
         };
-        for shown in history.shown() {
-            loaded_log(&mut self.logs, storage, &shown.session);
+        let mut before_slot = None;
+        if let Some(before) = before {
+            let (slot, _) = placed(before);
+            before_slot = Some(slot);
+        }
+        // Read newest first and only until the logs hold more than a page, so a long history costs one page.
+        let mut held = 0;
+        let mut needed = Vec::new();
+        for shown in history.shown().iter().rev() {
+            let is_newer = before_slot.is_some_and(|slot| shown.slot > slot);
+            if is_newer {
+                continue;
+            }
+            let log = loaded_log(&mut self.logs, storage, &shown.session);
+            needed.push(shown);
+            let is_cut = before_slot == Some(shown.slot);
+            if !is_cut {
+                held += log.len();
+            }
+            if held > PAGE {
+                break;
+            }
         }
         let mut logs = Vec::new();
-        for shown in history.shown() {
+        for shown in needed.iter().rev() {
             if let Some(log) = self.logs.get(&shown.session) {
                 logs.push((log, shown.slot));
             }
@@ -516,6 +537,7 @@ impl Activity {
         }
     }
 
+    // The newest session of the terminal whose Shared lists the pull request, which is the copy the panel shows; else the one that saw it.
     fn pull_request_holder(
         &mut self,
         storage: &dyn Storage,

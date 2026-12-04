@@ -499,6 +499,91 @@ fn a_session_resumed_in_a_new_terminal_shows_its_earlier_entries_and_shared_thin
 }
 
 #[test]
+fn older_pages_run_back_through_every_session_of_a_terminal_in_order() {
+    let mut workspace = workspace();
+    let third_session = "323e4567-e89b-12d3-a456-426614174000";
+    let mut expected = Vec::new();
+    for (session, count) in [(SESSION, 150), (OTHER_SESSION, 150), (third_session, 100)] {
+        for index in 0..count {
+            let prompt = format!("{session} {index}");
+            prompted(&mut workspace, "t1", session, None, &prompt);
+            expected.push(prompt);
+        }
+    }
+
+    let watch = ActivityRequest::Watch {
+        terminal: Some(id("t1")),
+    };
+    let out = workspace.activity(watch);
+    let Some(ActivityEvent::Loaded {
+        mut entries,
+        mut complete,
+        ..
+    }) = activity(&out).pop()
+    else {
+        panic!("watching t1 loads it");
+    };
+    assert_eq!((entries.len(), complete), (crate::log::PAGE, false));
+    while !complete {
+        let older = ActivityRequest::Older {
+            terminal: id("t1"),
+            before: entries[0].seq,
+        };
+        let out = workspace.activity(older);
+        let Some(ActivityEvent::Older {
+            entries: mut page,
+            complete: page_complete,
+            ..
+        }) = activity(&out).pop()
+        else {
+            panic!("an older page is answered");
+        };
+        page.append(&mut entries);
+        entries = page;
+        complete = page_complete;
+    }
+    let shown: Vec<String> = entries
+        .into_iter()
+        .filter_map(|entry| match entry.kind {
+            ActivityKind::Asked { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn a_pull_request_shared_in_two_sessions_takes_its_state_on_the_copy_the_panel_shows() {
+    let mut workspace = workspace();
+    let pull = serde_json::json!({ "kind": "pull_request", "title": "Fix", "target": "https://github.com/o/r/pull/12" });
+    shared_by_agent(&mut workspace, pull.clone());
+    let tool = format!("{}{SHARE_TOOL}", activity_tool_prefix());
+    let shared_again = serde_json::json!({ "tool_name": tool, "tool_input": pull, "cwd": "/work" });
+    tool_used_in(&mut workspace, "t1", OTHER_SESSION, shared_again);
+    let merged = serde_json::json!({
+        "tool_name": "Bash",
+        "tool_input": { "command": "gh pr merge 12" },
+        "tool_response": { "gitOperation": { "pr": { "number": 12, "action": "merged" } } },
+    });
+    tool_used_in(&mut workspace, "t1", OTHER_SESSION, merged);
+
+    let watch = ActivityRequest::Watch {
+        terminal: Some(id("t1")),
+    };
+    let out = workspace.activity(watch);
+    let Some(ActivityEvent::Loaded { board, .. }) = activity(&out).pop() else {
+        panic!("watching t1 loads its board");
+    };
+    let states: Vec<String> = board
+        .shared
+        .into_iter()
+        .map(|thing| format!("{:?}", thing.target))
+        .collect();
+    assert_eq!(states.len(), 1, "one pull request, listed once");
+    assert!(states[0].contains("Merged"), "{states:?}");
+}
+
+#[test]
 fn a_clear_marks_the_session_before_it_and_resuming_that_session_lifts_the_mark() {
     let disk = Disk::default();
     let (mut workspace, _) = launched(&disk);
@@ -510,6 +595,7 @@ fn a_clear_marks_the_session_before_it_and_resuming_that_session_lifts_the_mark(
     assert!(!after_the_clear.is_some_and(|text| text.contains(r#""cleared_ms":200"#)));
 
     workspace.session_context(&id("t1"), &claude(), SESSION, "resume", 300);
+    session_starts(&mut workspace, "t1", SESSION);
     let resumed = disk.read_state(&key(SESSION)).unwrap();
     assert!(resumed.contains(r#""cleared_ms":null"#), "{resumed}");
     let lines = stretches(&mut workspace, "t1");

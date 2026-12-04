@@ -391,6 +391,17 @@ mod tests {
         }
         assert_eq!(read, rows_without_history, "every row survives");
 
+        let not_a_session_id = STORED_SAVE.replace(
+            r#""sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":0"#,
+            r#""sessionId":"../escaped","slot":0"#,
+        );
+        let read = read_saved(&not_a_session_id).unwrap();
+        assert_eq!(
+            read.rows[0].history.len(),
+            1,
+            "a history entry whose id is not a session id is left out"
+        );
+
         let on_the_right = STORED_SAVE.replace("Bottom", "Right");
         let saved = read_saved(&on_the_right).unwrap();
         assert_eq!(saved_text(&saved), on_the_right);
