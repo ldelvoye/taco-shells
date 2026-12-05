@@ -8,11 +8,12 @@ use taco_protocol::{
 use taco_rules::selected_terminal;
 
 use super::WindowView;
+use crate::agent_map::bodies::bodies_for;
 use crate::agent_map::camera::Camera;
 use crate::agent_map::flow::{FLOW_DASH, FLOW_GAP, any_flows};
 use crate::agent_map::layout::Layout;
 use crate::agent_map::look::Viewed;
-use crate::agent_map::scene::{AgentBox, BodyKey, BoxGroup, Scene, bodies_for, scene_of};
+use crate::agent_map::scene::{AgentBox, BodyKey, BoxGroup, Scene, scene_of};
 use crate::agent_map::view::{MapInput, Recorded, cluster_camera, everything_camera};
 use crate::motion::progress;
 use crate::row_name::row_name;

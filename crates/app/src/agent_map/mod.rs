@@ -1,5 +1,6 @@
 //! The map of agents: its layout, its scene and its drawing.
 
+pub(crate) mod bodies;
 pub(crate) mod camera;
 pub(crate) mod flow;
 pub(crate) mod geometry;
