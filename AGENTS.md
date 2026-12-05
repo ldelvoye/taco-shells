@@ -197,6 +197,8 @@ The config folder holds `settings.json`, `keybindings.json`, `workspace.json`, `
 
 Work lands through a pull request against `main`, rebase-merged so each commit keeps its own message; nothing is pushed to `main` directly. A push to `main` runs the check and then `cargo xtask release`, which cuts a prerelease with no download (next section). Making a version stable is a separate, deliberate step that only Lucas takes.
 
+**A roadmap edit gets no pull request of its own.** A change to `docs/ROADMAP.md` alone rides in the next pull request that changes something else, as a commit of its own. Until there is one it waits on the local branch `docs/roadmap`, never pushed, and that pull request's branch takes its commits in.
+
 ## Versions and releasing
 
 `main` is not assumed releasable. Features land in small batches and their fixes arrive in later rounds, so **every push to main is versioned and released as a prerelease, and some of those versions are promoted to stable.**
