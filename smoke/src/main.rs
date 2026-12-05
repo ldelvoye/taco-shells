@@ -39,10 +39,14 @@ const BEFORE_LAUNCH: [Check; 2] = [
     },
 ];
 
-const LAUNCHED: [LaunchedCheck; 11] = [
+const LAUNCHED: [LaunchedCheck; 12] = [
     LaunchedCheck {
         name: "the bundled plugin's map tool reaches the running app, which refuses it while Agent Activity is off",
         run: plugin::a_map_ask_reaches_the_app,
+    },
+    LaunchedCheck {
+        name: "the bundled plugin's find tool reaches the running app, which refuses it while Agent Activity is off",
+        run: plugin::a_find_ask_reaches_the_app,
     },
     LaunchedCheck {
         name: "a command typed into the terminal is answered on screen",

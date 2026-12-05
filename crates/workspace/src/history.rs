@@ -6,6 +6,9 @@ use crate::log::{Log, PAGE, Page};
 /// `slot * SLOT_SPAN + number`, so the sessions of one terminal never share one.
 pub const SLOT_SPAN: u64 = 1 << 40;
 
+/// The largest slot a history holds: one more still fits a shown number in 64 bits.
+pub const MAX_SLOT: u32 = (1 << 24) - 2;
+
 /// One agent session: the agent, and the id that agent gave it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SessionKey {

@@ -70,7 +70,8 @@ fn not_answered() -> MapAnswer {
 }
 
 fn answer_json(answer: &MapAnswer) -> String {
-    match serde_json::to_string(answer) {
+    let written = serde_json::to_string(answer);
+    match written {
         Ok(text) => text,
         Err(_) => String::from("{}"),
     }
@@ -78,7 +79,8 @@ fn answer_json(answer: &MapAnswer) -> String {
 
 fn answer_map_ask(mut stream: TcpStream, replies: &Receiver<MapAnswer>, answer_by: Instant) {
     let left = answer_by.saturating_duration_since(Instant::now());
-    let answer = match replies.recv_timeout(left) {
+    let received = replies.recv_timeout(left);
+    let answer = match received {
         Ok(answer) => answer,
         Err(_) => not_answered(),
     };

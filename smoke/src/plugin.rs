@@ -16,6 +16,7 @@ const PLUGIN_TOOLS: [&str; 6] = ["draw", "find", "map", "note", "now", "share"];
 const INITIALIZE_ID: u64 = 1;
 const TOOLS_LIST_ID: u64 = 2;
 const MAP_CALL_ID: u64 = 3;
+const FIND_CALL_ID: u64 = 4;
 // Smoke's settings leave Agent Activity off, and only the app says this.
 const ACTIVITY_OFF_ANSWER: &str = "Agent Activity is turned off";
 const ANSWER_DEADLINE: Duration = Duration::from_secs(5);
@@ -55,6 +56,29 @@ pub fn a_map_ask_reaches_the_app(smoke: &Smoke, _: &mut Driver) -> Result<(), St
     match answer {
         Some(text) if text.starts_with(ACTIVITY_OFF_ANSWER) => Ok(()),
         _ => Err(format!("the map tool answered {reply}")),
+    }
+}
+
+pub fn a_find_ask_reaches_the_app(smoke: &Smoke, _: &mut Driver) -> Result<(), String> {
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": FIND_CALL_ID,
+        "method": "tools/call",
+        "params": {"name": "find", "arguments": {"action": "topics"}},
+    });
+    let input = format!("{call}\n");
+    let port_file = smoke.config.join(PORT_FILE_NAME);
+    let given = Given {
+        app: Some(DEVELOPMENT.agent_app_name),
+        port_file: Some(&port_file),
+    };
+    let output = run(&smoke.app, "mcp", &given, &input)?;
+    let replies = replies_in(&output)?;
+    let reply = reply_with_id(&replies, FIND_CALL_ID)?;
+    let answer = reply["result"]["content"][0]["text"].as_str();
+    match answer {
+        Some(text) if text.starts_with(ACTIVITY_OFF_ANSWER) => Ok(()),
+        _ => Err(format!("the find tool answered {reply}")),
     }
 }
 

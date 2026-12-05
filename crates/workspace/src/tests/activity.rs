@@ -39,7 +39,7 @@ fn a_terminal_shows_its_sessions_in_order_and_only_the_watched_one_is_streamed()
     );
 
     prompted(&mut workspace, "t1", SESSION, None, "first");
-    // a /clear, a compaction or a new agent in the same terminal starts another session
+    // a /clear or a new agent in the same terminal starts another session
     prompted(&mut workspace, "t1", OTHER_SESSION, None, "second");
     assert_eq!(logged(&mut workspace, "t1"), vec!["first", "second"]);
 
