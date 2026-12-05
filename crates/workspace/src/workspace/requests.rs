@@ -11,6 +11,7 @@ use super::Workspace;
 use crate::outbound::Outbound;
 use crate::start::{ShellStart, editor_command, fork_start};
 
+// A request's answer: whether it was taken, and the tab group it made, if any.
 fn accepted(tab_group: Option<TabGroupId>) -> (bool, Option<TabGroupId>) {
     (true, tab_group)
 }

@@ -11,10 +11,13 @@ use crate::log::{Log, line_of};
 use crate::outbound::Outbound;
 use crate::storage::Storage;
 
-pub(crate) mod expiry;
+mod expiry;
 mod panel;
 mod recording;
-mod writing;
+mod searched;
+
+/// How long a session's log is kept after its last write.
+pub(crate) const KEPT_LOG_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Agent Activity for every terminal: the sessions' logs and boards, each terminal's history and the terminal the panel watches.
 #[derive(Default)]
