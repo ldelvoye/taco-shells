@@ -352,12 +352,6 @@ fn a_stop_after_real_work_with_no_note_is_asked_for_one_once_per_stretch() {
         nudge.contains("changed src/logo.rs,"),
         "only the open stretch counts: {nudge}"
     );
-    let replaced = "223e4567-e89b-12d3-a456-426614174000";
-    assert_eq!(
-        workspace.stop_nudge(&id("t1"), &claude(), replaced),
-        None,
-        "a session that is not the terminal's is not asked"
-    );
     let before_the_ask = stretches(&mut workspace, "t1").len();
 
     workspace.asked_for_note(&id("t1"), &claude(), SESSION, 0);
@@ -373,5 +367,29 @@ fn a_stop_after_real_work_with_no_note_is_asked_for_one_once_per_stretch() {
         tail,
         ["step 5 in 5", "AskedForNote", "note in 5"],
         "the ask leaves the stretch for the note"
+    );
+}
+
+#[test]
+fn a_session_replaced_in_its_terminal_is_no_longer_asked_for_a_note() {
+    let mut workspace = workspace();
+    session_starts(&mut workspace, "t1", OTHER_SESSION);
+    let command =
+        serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": "cargo test" } });
+    for _ in 0..3 {
+        tool_used_in(&mut workspace, "t1", OTHER_SESSION, command.clone());
+    }
+    let while_current = workspace.stop_nudge(&id("t1"), &claude(), OTHER_SESSION);
+    assert!(while_current.is_some(), "the terminal's session is asked");
+
+    session_starts(&mut workspace, "t1", SESSION);
+    let once_replaced = workspace.stop_nudge(&id("t1"), &claude(), OTHER_SESSION);
+    assert_eq!(once_replaced, None);
+    let before_the_ask = stretches(&mut workspace, "t1");
+    workspace.asked_for_note(&id("t1"), &claude(), OTHER_SESSION, 0);
+    let after_the_ask = stretches(&mut workspace, "t1");
+    assert_eq!(
+        after_the_ask, before_the_ask,
+        "and no ask is recorded for it"
     );
 }
