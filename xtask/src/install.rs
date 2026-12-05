@@ -14,13 +14,6 @@ const DEFAULT_INSTALL_DIR: &str = "/Applications";
 
 pub fn run() -> Result<(), String> {
     let installed = installed_path(&DEVELOPMENT);
-    if is_running(&installed)? {
-        return Err(format!(
-            "{} is running. Quit it and run this again.",
-            installed.display()
-        ));
-    }
-
     let options = Options {
         profile: Profile::Release,
         channel: Channel::Development,
@@ -30,7 +23,15 @@ pub fn run() -> Result<(), String> {
         config_dir: None,
     };
     let bundled = bundle::create(&options)?;
-    put_in_place(&bundled.app, &installed, &DEVELOPMENT)
+    let was_running = is_running(&installed)?;
+    put_in_place(&bundled.app, &installed, &DEVELOPMENT)?;
+    if was_running {
+        println!(
+            "{} is still running the build it was started as. Quit and reopen it to run this one.",
+            installed.display()
+        );
+    }
+    Ok(())
 }
 
 /// Where a channel's app is installed: `/Applications`, or `TACO_SHELLS_INSTALL_DIR`.
@@ -43,7 +44,7 @@ pub fn installed_path(identity: &Identity) -> PathBuf {
     install_dir.join(format!("{}.app", identity.application_name))
 }
 
-/// Copies `app` over `installed`, moving the copy it replaces to the Trash. The caller checks the app is not running.
+/// Copies `app` over `installed`, moving the copy it replaces to the Trash, where a running app keeps running from it.
 pub fn put_in_place(app: &Path, installed: &Path, identity: &Identity) -> Result<(), String> {
     let Some(install_dir) = installed.parent() else {
         return Err(format!("{} has no folder", installed.display()));
