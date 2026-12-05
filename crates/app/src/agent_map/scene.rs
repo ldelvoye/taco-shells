@@ -5,7 +5,7 @@ use taco_protocol::{
 };
 
 use super::geometry::{ARC_GAP, Point, arc_angles, arc_of, arc_point};
-use super::groups::{GROUP_PADDING, SceneGroup, groups_in};
+use super::groups::{GROUP_LABEL_GAP, GROUP_LABEL_HEIGHT, GROUP_PADDING, SceneGroup, groups_in};
 use super::layout::{
     Fan, Hub, LINE_CLEARANCE, Layout, Line, NEW_BODY_DISTANCE, SPOKE_GAP, Spring, Ties, Wanted,
 };
@@ -324,6 +324,7 @@ fn hub_for(
 
     let mut region = region_of_its_own(members.len(), placed);
     let mut padding = 0.0;
+    let mut name_room = 0.0;
     if one.group.is_some() {
         let position = members
             .iter()
@@ -331,6 +332,7 @@ fn hub_for(
         if let Some(index) = position {
             region = index;
             padding = GROUP_PADDING;
+            name_room = GROUP_LABEL_GAP + GROUP_LABEL_HEIGHT;
         }
     }
     Hub {
@@ -341,6 +343,7 @@ fn hub_for(
         fans,
         region,
         padding,
+        name_room,
     }
 }
 
@@ -487,6 +490,7 @@ fn add_talks(
                 fans: Vec::new(),
                 region: own_region,
                 padding: 0.0,
+                name_room: 0.0,
             });
         }
         lines.push((hub.clone(), peer.clone()));
@@ -740,6 +744,7 @@ fn talk_links(
 mod tests {
     use super::super::geometry::{
         MAX_ARC_STEP, box_corners, convex_hull, gap_between, is_inside, nearest_on_outline,
+        segments_cross,
     };
     use super::*;
     use taco_protocol::{MapAgent, MapMessage, MapSubagent, MapTalk};
@@ -1301,6 +1306,103 @@ mod tests {
                         second.id
                     );
                 }
+            }
+        }
+    }
+
+    fn settle_with(layout: &mut Layout<BodyKey>, map: &AgentMap, boxes: &[AgentBox]) {
+        let bodies = bodies_for(map, boxes);
+        layout.sync(&bodies.wanted, bodies.springs, bodies.ties);
+        layout.settle(3000);
+    }
+
+    fn crossing_dashed_lines(scene: &Scene) -> usize {
+        let dashed: Vec<&SceneLine> = scene.lines.iter().filter(|line| line.dashed).collect();
+        let mut crossings = 0;
+        for (index, first) in dashed.iter().enumerate() {
+            for second in &dashed[index + 1..] {
+                let share_an_end = first.from == second.from
+                    || first.from == second.to
+                    || first.to == second.from
+                    || first.to == second.to;
+                if share_an_end {
+                    continue;
+                }
+                if segments_cross(first.from, first.to, second.from, second.to) {
+                    crossings += 1;
+                }
+            }
+        }
+        crossings
+    }
+
+    #[test]
+    fn a_group_restored_at_once_untangles_from_lines_added_later_in_every_order() {
+        // Three agents of one group arrive together with their two lines, as a saved map does. A fourth in another group, its subagent, and a line to it from two of the three then follow one at a time.
+        let boxed = |name: &str, width: usize, group: &str, place: usize| AgentBox {
+            terminal: terminal(name),
+            name: "n".repeat(width),
+            state: RowState::Idle,
+            group: Some(BoxGroup {
+                id: TabGroupId(group.to_string()),
+                name: group.to_string(),
+                place,
+            }),
+        };
+        let batch_of_three = |name: &str| MapAgent {
+            terminal: terminal(name),
+            subagents: vec![sub("a0", None, 0), sub("a1", None, 0), sub("a2", None, 0)],
+        };
+        let line = |from: &str, to: &str| talk(from, MapPeer::Terminal(terminal(to)), 1);
+        let orders = [
+            ["wide", "short", "mid"],
+            ["wide", "mid", "short"],
+            ["short", "wide", "mid"],
+            ["short", "mid", "wide"],
+            ["mid", "wide", "short"],
+            ["mid", "short", "wide"],
+        ];
+
+        for order in orders {
+            for mid_line_first in [true, false] {
+                let mut boxes = Vec::new();
+                for name in order {
+                    let width = match name {
+                        "wide" => 34,
+                        "short" => 10,
+                        _ => 29,
+                    };
+                    boxes.push(boxed(name, width, "restored", 0));
+                }
+                let mut talks = vec![line("mid", "wide"), line("short", "wide")];
+                if !mid_line_first {
+                    talks.reverse();
+                }
+                let mut map = AgentMap {
+                    agents: vec![batch_of_three("wide"), batch_of_three("mid")],
+                    talks,
+                };
+                let mut layout = Layout::new();
+                settle_with(&mut layout, &map, &boxes);
+
+                boxes.push(boxed("other", 28, "new", 1));
+                settle_with(&mut layout, &map, &boxes);
+                map.agents.push(MapAgent {
+                    terminal: terminal("other"),
+                    subagents: vec![sub("a0", None, 0)],
+                });
+                settle_with(&mut layout, &map, &boxes);
+                map.talks.push(line("short", "other"));
+                settle_with(&mut layout, &map, &boxes);
+                map.talks.push(line("mid", "other"));
+                settle_with(&mut layout, &map, &boxes);
+
+                let scene = scene_of(&map, &boxes, &layout);
+                let crossings = crossing_dashed_lines(&scene);
+                assert_eq!(
+                    crossings, 0,
+                    "arriving as {order:?}, mid's line first {mid_line_first}"
+                );
             }
         }
     }
