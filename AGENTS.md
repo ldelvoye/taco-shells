@@ -100,12 +100,13 @@ The window keeps its view state in `window/`, one file per part, each holding th
 - `shortcuts_state.rs` (`ShortcutsState`): the search, and the shortcut being set.
 - `activity_state.rs` (`ActivityState`): the log, what is unfolded, the thing opened in the middle, and the last agent map the workspace sent.
 - `map_state.rs` (`MapState`): the agent map's layout, a camera for the pinned map and one for the full view, and the subagent the log is narrowed to.
-- `picture_state.rs` (`PictureState`): the opened picture's zoom and place, whether it is still fitted to the room's width, the room it is drawn in, and an SVG's sharper render for the current zoom. Opening or closing a thing resets it. Where a picture sits is worked out by pure functions in `picture_place.rs`, and its drawing and gestures are in `picture_view.rs`.
-- `pages.rs` (`PagesState`).
+- `picture_state.rs` (`PictureState`): the opened picture's zoom and place, whether it is still fitted to the room's width, the room it is drawn in, and an SVG's sharper render for the current zoom. Opening or closing a thing resets it. Where a picture sits is worked out by pure functions in `picture_place.rs`, and its drawing and gestures are in `picture_view.rs`.- `pages.rs` (`PagesState`).
 - `keyboard.rs` (`KeyboardState`): the window's focus, and the flags a part sets to ask for the keyboard, which `show_terminals` reads on the next frame.
 - `arrangement.rs` (`ArrangementState`): drags, resizes, the slot and the popup.
 
 A part asks for the keyboard only through those flags. Routing (`key_down`, `show_terminals`) and drawing (`layout.rs`, `render`) read several parts by nature.
+
+**A shared thing opened in the middle** is `shared_view.rs` (its drawing), `shared_view/content.rs` (what it shows and how it is read) and `shared_view/picture.rs` (a picture's size and theming).
 
 **A themed picture** is an SVG that names its colours, as `fill="{{text}}"`, instead of giving values. The names and what each is for live in one list in `crates/protocol/src/drawing.rs`: the plugin's `draw` tool gives it to an agent, and the window fills it in. Each name's value comes from `Look` (`picture_colours.rs`), blended onto the ground so every value is an opaque `#RRGGBB`. The window fills the names in where it reads the file, and again from the text it read when the theme changes, keeping the picture's zoom and place. A name not on the list is left as written, and an SVG that names none is drawn from its bytes unchanged.
 
