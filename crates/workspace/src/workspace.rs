@@ -2,30 +2,30 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use taco_agents::{HARNESSES, default_harness, harness_of};
 use taco_protocol::{
-    ActivityRequest, AgentLabel, AgentSignal, Arrangement, ConfigFile, DrawnState, FindAnswer,
-    FindAsk, FoundPlace, FoundSession, HarnessId, HookCall, HookEvent, LineFrom, Panels,
-    RequestReply, Row, RowState, RuntimeCommand, RuntimeReport, SessionState, TabGroup, TabGroupId,
-    TerminalId, TerminalSize, TerminalStart, WorkspaceRequest,
+    ActivityRequest, AgentLabel, Arrangement, DrawnState, HarnessId, HookEvent, Panels,
+    RequestReply, RowState, RuntimeCommand, RuntimeReport, TabGroupId, TerminalId, TerminalSize,
+    TerminalStart, WorkspaceRequest,
 };
 use taco_rules::{
-    add_row, add_row_to, apply_drop, can_fork, close_panel, close_row, create_tab_group,
-    default_panels, empty_arrangement, fork_name_for, fork_row, locate_row, move_panel, open_panel,
-    rename_row, rename_tab_group, resize_panel, select_row, selected_terminal, toggle_tab_group,
-    ungroup_tab_group,
+    add_row, close_row, default_panels, empty_arrangement, locate_row, rename_row,
+    selected_terminal,
 };
 
-use crate::activity::{Activity, Landing};
+use crate::activity::Activity;
 use crate::agent_map::{AgentMaps, Change};
-use crate::history::{History, SessionKey};
-use crate::lookup::{ReadSession, SHORT_SEARCH, Written, may_read, search, topics};
+use crate::history::SessionKey;
 use crate::outbound::Outbound;
-use crate::rows::{
-    AgentRows, Signalled, apply_idle_title, apply_on_screen, apply_question, apply_signal,
-};
-use crate::save::{SaveScheduler, Saved, read_saved, saved_from};
-use crate::sessions::{AgentSession, AgentSessions};
-use crate::start::{ShellStart, editor_command, fork_start, resume_start};
+use crate::rows::{AgentRows, apply_idle_title, apply_on_screen};
+use crate::save::{SaveScheduler, read_saved};
+use crate::sessions::AgentSessions;
+use crate::start::ShellStart;
 use crate::storage::Storage;
+
+mod asks;
+mod finding;
+mod hooks;
+mod requests;
+mod saving;
 
 const INITIAL_SIZE: TerminalSize = TerminalSize { cols: 80, rows: 24 };
 pub(crate) const SWEEP_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -83,14 +83,6 @@ fn runtime_problem(reason: &str) -> String {
     format!(
         "The terminals stopped because their background process exited ({reason}). Quit and reopen Taco Shells to start again."
     )
-}
-
-fn accepted(tab_group: Option<TabGroupId>) -> (bool, Option<TabGroupId>) {
-    (true, tab_group)
-}
-
-fn refused() -> (bool, Option<TabGroupId>) {
-    (false, None)
 }
 
 fn session_key(harness: &HarnessId, session_id: &str) -> SessionKey {
@@ -273,91 +265,6 @@ impl Workspace {
         out
     }
 
-    /// A session of a known agent starting in a terminal the workspace holds: the log marks how it began, and a session
-    /// that was just compacted is handed back its now line and its newest notes. None for any other start.
-    pub fn session_context(
-        &mut self,
-        terminal: &TerminalId,
-        harness: &HarnessId,
-        session_id: &str,
-        source: &str,
-        now_ms: u64,
-    ) -> (Option<String>, Vec<Outbound>) {
-        let mut out = Vec::new();
-        if !self.holds_known_agent(terminal, harness) {
-            return (None, out);
-        }
-        let Some(known) = harness_of(&harness.0) else {
-            return (None, out);
-        };
-        let started = known.start_source(source);
-        let session = session_key(harness, session_id);
-        let storage = self.options.storage.as_mut();
-        let context = self
-            .activity
-            .session_context(storage, terminal, &session, started, now_ms, &mut out);
-        (context, out)
-    }
-
-    /// The ask for a note an agent is about to stop without, when its steps since the last one hold real work.
-    /// Asking records nothing: `asked_for_note` does, once the ask has reached the agent.
-    pub fn stop_nudge(
-        &mut self,
-        terminal: &TerminalId,
-        harness: &HarnessId,
-        session_id: &str,
-    ) -> Option<String> {
-        if !self.may_ask(terminal, harness, session_id) {
-            return None;
-        }
-        let directory = self.session_directory(terminal);
-        let session = session_key(harness, session_id);
-        let storage = self.options.storage.as_ref();
-        self.activity
-            .stop_nudge(storage, &session, directory.as_deref())
-    }
-
-    /// The log's record that the app asked the agent for a note, which leaves the stretch for that note.
-    pub fn asked_for_note(
-        &mut self,
-        terminal: &TerminalId,
-        harness: &HarnessId,
-        session_id: &str,
-        now_ms: u64,
-    ) -> Vec<Outbound> {
-        let mut out = Vec::new();
-        if !self.may_ask(terminal, harness, session_id) {
-            return out;
-        }
-        let session = session_key(harness, session_id);
-        let storage = self.options.storage.as_mut();
-        self.activity
-            .asked_for_note(storage, terminal, &session, now_ms, &mut out);
-        out
-    }
-
-    fn holds_known_agent(&self, terminal: &TerminalId, harness: &HarnessId) -> bool {
-        let known = harness_of(&harness.0).is_some();
-        known && self.holds(terminal)
-    }
-
-    // A known agent in a held terminal, and the terminal's own session; one the workspace never heard start is let
-    // through, and an older one that has since been replaced is not.
-    fn may_ask(&self, terminal: &TerminalId, harness: &HarnessId, session_id: &str) -> bool {
-        if !self.holds_known_agent(terminal, harness) {
-            return false;
-        }
-        let Some(current) = self.sessions.session_of(terminal) else {
-            return true;
-        };
-        current.session_id == session_id
-    }
-
-    fn session_directory(&self, terminal: &TerminalId) -> Option<String> {
-        let session = self.sessions.session_of(terminal)?;
-        Some(session.cwd.clone())
-    }
-
     fn current_session(&self, terminal: &TerminalId) -> Option<SessionKey> {
         let session = self.sessions.session_of(terminal)?;
         let key = session_key(&session.harness, &session.session_id);
@@ -375,152 +282,6 @@ impl Workspace {
         let storage = self.options.storage.as_ref();
         self.activity
             .request(storage, request, held, current_session.as_ref())
-    }
-
-    /// The lookup's answer for the agent in terminal `you`, or for one outside the window.
-    pub fn find(&self, you: Option<&TerminalId>, ask: FindAsk) -> FindAnswer {
-        match ask {
-            FindAsk::Search { text } => {
-                let needle = text.trim();
-                let length = needle.chars().count();
-                if length < 2 {
-                    return FindAnswer::Refused(SHORT_SEARCH.to_string());
-                }
-                let read = self.read_for_lookup(you);
-                let found = search(read, needle);
-                FindAnswer::Search(found)
-            }
-            FindAsk::Topics { text } => {
-                let mut wanted = None;
-                if let Some(text) = &text {
-                    wanted = Some(text.trim());
-                }
-                let read = self.read_for_lookup(you);
-                let found = topics(read, wanted);
-                FindAnswer::Topics(found)
-            }
-        }
-    }
-
-    fn read_for_lookup(&self, you: Option<&TerminalId>) -> Vec<ReadSession> {
-        // the asker's own prompt usually holds the text it is looking for
-        let mut asker = None;
-        if let Some(you) = you
-            && let Some(session) = self.sessions.running_in(you)
-        {
-            asker = Some(session_key(&session.harness, &session.session_id));
-        }
-        let (newest_of, running) = self.placed_sessions();
-
-        let storage = self.options.storage.as_ref();
-        let mut sessions = BTreeSet::new();
-        let stored = self.activity.stored_sessions(storage);
-        sessions.extend(stored);
-        let placed = newest_of.keys().cloned();
-        sessions.extend(placed);
-        let mut read = Vec::new();
-        for session in sessions {
-            if asker.as_ref() == Some(&session) {
-                continue;
-            }
-            let terminal = newest_of.get(&session);
-            if !may_read(you, &session, terminal) {
-                continue;
-            }
-            let writing = self.activity.writing_of(storage, &session);
-            let is_running = running.contains(&session);
-            let state = match (writing.cleared, is_running) {
-                (true, _) => SessionState::Cleared,
-                (false, true) => SessionState::Running,
-                (false, false) => SessionState::Stopped,
-            };
-            let mut written = writing.written;
-            let mut now = None;
-            if is_running && let Some(line) = writing.now {
-                let task = Written {
-                    at_ms: None,
-                    from: LineFrom::Now,
-                    text: line.clone(),
-                };
-                written.push(task);
-                now = Some(line);
-            }
-            let mut place = None;
-            if let Some(terminal) = terminal {
-                place = self.place_of(terminal);
-            }
-            if let Some(found_place) = &place
-                && !found_place.row.is_empty()
-            {
-                let row_name = Written {
-                    at_ms: None,
-                    from: LineFrom::RowName,
-                    text: found_place.row.clone(),
-                };
-                written.push(row_name);
-            }
-            let found = FoundSession {
-                harness: session.harness.clone(),
-                session_id: session.session_id.clone(),
-                state,
-                now,
-                cwd: writing.cwd,
-                place,
-                reach: None,
-                lines: Vec::new(),
-                more_lines: 0,
-            };
-            read.push(ReadSession { found, written });
-        }
-        read
-    }
-
-    // An open terminal places the newest session it shows, and its agent runs that one or none: an older
-    // session left in its resume list is not running.
-    fn placed_sessions(&self) -> (BTreeMap<SessionKey, TerminalId>, BTreeSet<SessionKey>) {
-        let mut newest_of = BTreeMap::new();
-        let mut running = BTreeSet::new();
-        let open = self.open_terminals();
-        let histories = self.activity.histories();
-        for terminal in open {
-            let Some(history) = histories.get(&terminal) else {
-                continue;
-            };
-            let Some(newest) = history.last() else {
-                continue;
-            };
-            let is_running = match self.sessions.running_in(&terminal) {
-                Some(session) => {
-                    let running_key = session_key(&session.harness, &session.session_id);
-                    running_key == newest.session
-                }
-                None => false,
-            };
-            if is_running {
-                running.insert(newest.session.clone());
-            }
-            newest_of.insert(newest.session.clone(), terminal);
-        }
-        (newest_of, running)
-    }
-
-    fn place_of(&self, terminal: &TerminalId) -> Option<FoundPlace> {
-        let arrangement = self.arrangement.as_ref()?;
-        let index = locate_row(arrangement, terminal)?;
-        let row = &arrangement.rows[index];
-        let mut tab_group = None;
-        if let Some(group) = &row.tab_group {
-            let mut groups = arrangement.tab_groups.iter();
-            let found = groups.find(|candidate| candidate.id == *group);
-            if let Some(found) = found {
-                tab_group = Some(found.name.clone());
-            }
-        }
-        let place = FoundPlace {
-            row: row.title.clone(),
-            tab_group,
-        };
-        Some(place)
     }
 
     /// Closes every terminal and tells the window why; the save is frozen first.
@@ -586,108 +347,6 @@ impl Workspace {
         }
     }
 
-    fn answer(
-        &mut self,
-        request: WorkspaceRequest,
-        out: &mut Vec<Outbound>,
-    ) -> (bool, Option<TabGroupId>) {
-        let opens = matches!(
-            request,
-            WorkspaceRequest::OpenTerminal { .. }
-                | WorkspaceRequest::OpenTerminalIn { .. }
-                | WorkspaceRequest::ForkTerminal { .. }
-        );
-        if self.runtime_gone && opens {
-            return refused();
-        }
-
-        match request {
-            WorkspaceRequest::OpenTerminal { file } => {
-                let command = file.map(|file| {
-                    let path = match file {
-                        ConfigFile::Settings => &self.options.settings_path,
-                        ConfigFile::Keybindings => &self.options.keybindings_path,
-                    };
-                    editor_command(path)
-                });
-                self.open_fresh(command, out);
-                accepted(None)
-            }
-            WorkspaceRequest::OpenTerminalIn { tab_group } => {
-                let terminal = (self.options.new_terminal_id)();
-                let base = self.base_arrangement();
-                if let Some(added) = add_row_to(&base, terminal.clone(), tab_group) {
-                    self.arrangement = Some(added);
-                }
-                self.open(terminal, ShellStart::default(), out);
-                accepted(None)
-            }
-            WorkspaceRequest::ForkTerminal { terminal } => self.fork(&terminal, out),
-            WorkspaceRequest::CloseTerminal { terminal } => {
-                if self.holds(&terminal) {
-                    out.push(Outbound::Runtime(RuntimeCommand::Close { id: terminal }));
-                }
-                accepted(None)
-            }
-            WorkspaceRequest::FocusReported { terminal, count } => {
-                // always recorded: the window holds its own selection until this count catches up
-                if count > self.focus_count {
-                    self.focus_count = count;
-                }
-                self.change_arrangement(|arrangement| select_row(arrangement, &terminal));
-                accepted(None)
-            }
-            WorkspaceRequest::Dropped { dragged, place } => {
-                if self.change_arrangement(|arrangement| apply_drop(arrangement, &dragged, &place))
-                {
-                    self.refocus += 1;
-                }
-                accepted(None)
-            }
-            WorkspaceRequest::TabGroupCreated { terminal } => {
-                let id = self.peek_tab_group_id();
-                let created = self.change_arrangement(|arrangement| {
-                    create_tab_group(arrangement, &terminal, id.clone())
-                });
-                if !created {
-                    return accepted(None);
-                }
-                self.next_tab_group += 1;
-                accepted(Some(id))
-            }
-            WorkspaceRequest::TabGroupRenamed { id, name } => {
-                self.change_arrangement(|arrangement| rename_tab_group(arrangement, &id, &name));
-                accepted(None)
-            }
-            WorkspaceRequest::TabGroupUngrouped { id } => {
-                self.change_arrangement(|arrangement| ungroup_tab_group(arrangement, &id));
-                accepted(None)
-            }
-            WorkspaceRequest::TabGroupToggled { id } => {
-                if self.change_arrangement(|arrangement| toggle_tab_group(arrangement, &id)) {
-                    self.refocus += 1;
-                }
-                accepted(None)
-            }
-            WorkspaceRequest::PanelOpened { panel } => {
-                self.change_panels(|panels| open_panel(panels, panel));
-                accepted(None)
-            }
-            WorkspaceRequest::PanelClosed { panel } => {
-                self.change_panels(|panels| close_panel(panels, panel));
-                accepted(None)
-            }
-            WorkspaceRequest::PanelMoved { panel, edge } => {
-                self.change_panels(|panels| move_panel(panels, panel, edge));
-                accepted(None)
-            }
-            WorkspaceRequest::PanelResized { panel, size } => {
-                self.change_panels(|panels| resize_panel(panels, panel, size));
-                accepted(None)
-            }
-        }
-    }
-
     fn open(&self, terminal: TerminalId, shell: ShellStart, out: &mut Vec<Outbound>) {
         let start = TerminalStart {
             id: terminal,
@@ -709,30 +368,6 @@ impl Workspace {
             ..ShellStart::default()
         };
         self.open(terminal, shell, out);
-    }
-
-    // Refused by the same rule the window greys Fork out with, so a stale click opens nothing rather than something that is not a fork.
-    fn fork(&mut self, source: &TerminalId, out: &mut Vec<Outbound>) -> (bool, Option<TabGroupId>) {
-        if !can_fork(&self.rows, &self.agents, source) {
-            return refused();
-        }
-        let Some(arrangement) = &self.arrangement else {
-            return refused();
-        };
-        let Some(index) = locate_row(arrangement, source) else {
-            return refused();
-        };
-        let title_of_each = arrangement.rows.iter().map(|row| row.title.as_str());
-        let titles: Vec<&str> = title_of_each.collect();
-        let name = fork_name_for(&arrangement.rows[index].title, &titles);
-        let Some(shell) = fork_start(&self.sessions, source, &name) else {
-            return refused();
-        };
-
-        let terminal = (self.options.new_terminal_id)();
-        self.change_arrangement(|arrangement| fork_row(arrangement, source, terminal.clone()));
-        self.open(terminal, shell, out);
-        accepted(None)
     }
 
     fn terminal_exited(&mut self, terminal: &TerminalId, out: &mut Vec<Outbound>) {
@@ -774,127 +409,6 @@ impl Workspace {
         self.change_arrangement(|arrangement| rename_row(arrangement, terminal, &read.name));
         if read.idle {
             apply_idle_title(&mut self.rows, terminal, now_ms);
-        }
-    }
-
-    fn signal(
-        &mut self,
-        terminal: &TerminalId,
-        harness: &HarnessId,
-        session_id: &str,
-        signal: AgentSignal,
-        now_ms: u64,
-    ) {
-        let selected = selected_terminal(self.arrangement.as_ref());
-        let on_screen = selected == Some(terminal);
-        let signalled = Signalled {
-            terminal,
-            harness,
-            session_id,
-            signal,
-            on_screen,
-            now_ms,
-        };
-        apply_signal(&mut self.rows, signalled);
-        if signal == AgentSignal::Start || signal == AgentSignal::Resume {
-            self.read_title(terminal, now_ms);
-        }
-    }
-
-    fn apply_hook(
-        &mut self,
-        terminal: &TerminalId,
-        call: HookCall,
-        now_ms: u64,
-        out: &mut Vec<Outbound>,
-    ) -> Change {
-        match call {
-            HookCall::AgentStart {
-                harness,
-                session_id,
-                cwd,
-                has_conversation,
-            } => {
-                let key = session_key(&harness, &session_id);
-                let session = AgentSession {
-                    harness: harness.clone(),
-                    session_id: session_id.clone(),
-                    cwd: cwd.clone(),
-                };
-                let session_before = self.current_session(terminal);
-                let storage = self.options.storage.as_ref();
-                let shown_before =
-                    self.activity
-                        .watched_board(storage, terminal, session_before.as_ref());
-                self.sessions.record_start(terminal, session);
-                let session_after = self.current_session(terminal);
-                let storage = self.options.storage.as_mut();
-                let landing = Landing {
-                    terminal,
-                    session: &key,
-                    current: session_after.as_ref(),
-                };
-                self.activity
-                    .agent_started(storage, landing, &cwd, shown_before, out);
-                let mut signal = AgentSignal::Start;
-                if has_conversation {
-                    signal = AgentSignal::Resume;
-                }
-                self.signal(terminal, &harness, &session_id, signal, now_ms);
-                let replaced = session_before.is_some_and(|before| before.session_id != session_id);
-                if !replaced {
-                    return Change::None;
-                }
-                self.agent_map.session_ended(terminal, now_ms)
-            }
-            HookCall::AgentEnd {
-                harness,
-                session_id,
-            } => {
-                self.sessions.record_end(terminal, &harness, &session_id);
-                self.signal(terminal, &harness, &session_id, AgentSignal::End, now_ms);
-                self.agent_map.session_ended(terminal, now_ms)
-            }
-            HookCall::AgentState {
-                harness,
-                session_id,
-                signal,
-            } => {
-                self.signal(terminal, &harness, &session_id, signal, now_ms);
-                Change::None
-            }
-            HookCall::AgentHook {
-                harness,
-                session_id,
-                event,
-                payload,
-            } => {
-                let Some(agent) = harness_of(&harness.0) else {
-                    return Change::None;
-                };
-                if let Some(question) = agent.question_of(&event, &payload) {
-                    apply_question(&mut self.rows, terminal, &session_id, question);
-                }
-                let reads = agent.entries_of(&event, &payload);
-                let key = session_key(&harness, &session_id);
-                let current_session = self.current_session(terminal);
-                let mut change = Change::None;
-                for read in reads {
-                    let seen = self.agent_map.read(terminal, &read, now_ms);
-                    change = change.max(seen);
-                    let storage = self.options.storage.as_mut();
-                    let landing = Landing {
-                        terminal,
-                        session: &key,
-                        current: current_session.as_ref(),
-                    };
-                    let logged = self
-                        .activity
-                        .read_into_activity(storage, landing, read, now_ms);
-                    out.extend(logged);
-                }
-                change
-            }
         }
     }
 
@@ -940,131 +454,6 @@ impl Workspace {
         state.revision = self.revision;
         self.published = Some(state.clone());
         out.push(Outbound::State(state));
-    }
-
-    /// The save as the state now is, or none before the first terminal.
-    fn saved_now(&self) -> Option<Saved> {
-        let arrangement = self.arrangement.as_ref()?;
-        let histories = self.activity.histories();
-        let saved = saved_from(
-            arrangement,
-            &self.directories,
-            &self.sessions,
-            histories,
-            &self.panels,
-        );
-        Some(saved)
-    }
-
-    fn sweep_logs(&mut self, now_ms: u64) {
-        self.sweep_due = Some(now_ms + SWEEP_EVERY_MS);
-        let open = self.open_terminals();
-        let storage = self.options.storage.as_mut();
-        let changed = self.activity.sweep(storage, &open, now_ms);
-        if changed {
-            self.schedule_save(now_ms);
-        }
-    }
-
-    fn schedule_save(&mut self, now_ms: u64) {
-        if self.frozen {
-            return;
-        }
-        let saved = self.saved_now();
-        self.save.schedule(saved, now_ms);
-    }
-
-    fn write_save(&mut self, now_ms: u64) {
-        if !self.frozen {
-            self.sessions.drop_expired(now_ms);
-            let saved = self.saved_now();
-            self.save.want(saved);
-        }
-        let storage = self.options.storage.as_mut();
-        self.save.write(storage, now_ms);
-    }
-
-    /// Rebuilds the saved terminals under their saved ids and opens each where it was. False when the save holds none.
-    fn restore(&mut self, saved: Saved, now_ms: u64, out: &mut Vec<Outbound>) -> bool {
-        if saved.rows.is_empty() {
-            return false;
-        }
-        let minted = saved.tab_groups.iter().map(|_| self.next_tab_group_id());
-        let tab_group_ids: Vec<TabGroupId> = minted.collect();
-
-        let mut rows = Vec::new();
-        let mut starts = Vec::new();
-        for saved_row in saved.rows {
-            let already_used = |id: &TerminalId| rows.iter().any(|row: &Row| row.terminal == *id);
-            let terminal = match saved_row.id {
-                Some(id) if !already_used(&id) => id,
-                _ => (self.options.new_terminal_id)(),
-            };
-            let tab_group = match saved_row.tab_group {
-                Some(index) => tab_group_ids.get(index).cloned(),
-                None => None,
-            };
-            rows.push(Row {
-                terminal: terminal.clone(),
-                title: String::new(),
-                tab_group,
-            });
-            let history = History::from_shown(saved_row.history);
-            self.activity.restore_history(&terminal, history);
-            let shell =
-                self.restored_shell(&terminal, saved_row.directory, saved_row.agent, now_ms);
-            starts.push((terminal, shell));
-        }
-
-        let records = saved.tab_groups.into_iter().zip(tab_group_ids);
-        let tab_groups = records.map(|(record, id)| TabGroup {
-            id,
-            name: record.name,
-            collapsed: record.collapsed,
-        });
-        let mut arrangement = Arrangement {
-            selected: saved.selected,
-            rows,
-            tab_groups: tab_groups.collect(),
-        };
-        // the selected row's tab group opens, as selecting it would
-        if let Some(selected) = selected_terminal(Some(&arrangement)).cloned()
-            && let Some(opened) = select_row(&arrangement, &selected)
-        {
-            arrangement = opened;
-        }
-        self.arrangement = Some(arrangement);
-        if let Some(panels) = saved.panels {
-            self.panels = panels;
-        }
-        for (terminal, shell) in starts {
-            self.open(terminal, shell, out);
-        }
-        true
-    }
-
-    // Seeded before the shell starts, since the first save can come first.
-    fn restored_shell(
-        &mut self,
-        terminal: &TerminalId,
-        directory: Option<String>,
-        agent: Option<AgentSession>,
-        now_ms: u64,
-    ) -> ShellStart {
-        let shell = match &agent {
-            Some(agent) => resume_start(agent),
-            None => ShellStart {
-                directory,
-                ..ShellStart::default()
-            },
-        };
-        if let Some(directory) = &shell.directory {
-            self.directories.insert(terminal.clone(), directory.clone());
-        }
-        if let Some(agent) = agent {
-            self.sessions.seed(terminal, agent, now_ms);
-        }
-        shell
     }
 
     fn peek_tab_group_id(&self) -> TabGroupId {
