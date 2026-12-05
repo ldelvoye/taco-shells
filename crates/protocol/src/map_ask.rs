@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent_map::{MapSubagent, MapTalk};
 use crate::rows::RowState;
 
-/// What an agent asks of the map in the window. Every action but `Look` and `Hover` changes the user's own view.
+/// What an agent asks of the window, most of it about the map. Every action but `Look`, `Hover` and `PictureRoom` changes the user's own view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum MapAsk {
@@ -21,6 +21,8 @@ pub enum MapAsk {
     Full { open: bool },
     /// What the tooltip of the thing with this id says.
     Hover { target: String },
+    /// The room a picture opened from Shared has, for the `draw` tool.
+    PictureRoom,
 }
 
 /// The body of a post to `routes::AGENT_MAP`, with the process ids from the plugin's parent up to the terminal's shell.
@@ -37,6 +39,14 @@ pub enum MapAnswer {
     Hover(MapHover),
     /// Why nothing was done, in words for the agent.
     Refused(String),
+    PictureRoom(PictureRoom),
+}
+
+/// The width and height a picture gets when opened in the middle, in points.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PictureRoom {
+    pub width: f32,
+    pub height: f32,
 }
 
 /// The map as the window draws it. Places are in the map's own coordinates: `screen = place * zoom + offset`.

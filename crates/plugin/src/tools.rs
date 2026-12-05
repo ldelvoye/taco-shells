@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use taco_agents::{FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL};
+use taco_agents::{DRAW_TOOL, FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL};
 
 fn text_tool(name: &str, description: &str) -> Value {
     let schema = json!({
@@ -85,6 +85,12 @@ fn find_tool() -> Value {
     json!({"name": FIND_TOOL, "description": description, "inputSchema": schema})
 }
 
+fn draw_tool() -> Value {
+    let description = "Call this before you draw a diagram or a graphic for the user. It answers with the room a picture has in the window, the colours to name so it follows the theme, and the rules for drawing it.";
+    let schema = json!({"type": "object", "properties": {}});
+    json!({"name": DRAW_TOOL, "description": description, "inputSchema": schema})
+}
+
 pub fn tools() -> Vec<Value> {
     let note = text_tool(
         NOTE_TOOL,
@@ -97,5 +103,6 @@ pub fn tools() -> Vec<Value> {
     let share = share_tool();
     let map = map_tool();
     let find = find_tool();
-    vec![note, now, share, map, find]
+    let draw = draw_tool();
+    vec![note, now, share, map, find, draw]
 }

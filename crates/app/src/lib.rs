@@ -22,6 +22,7 @@ mod page;
 mod page_parts;
 mod panels;
 mod parts;
+mod picture_colours;
 mod picture_place;
 mod picture_view;
 mod platform;

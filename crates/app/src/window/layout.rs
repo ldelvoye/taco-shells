@@ -221,6 +221,8 @@ impl WindowView {
             let cards = banner_cards(&banners, banners_below, look, cx);
             terminal = terminal.child(cards);
         }
+        let recorder = self.middle_recorder();
+        terminal = terminal.child(recorder);
         terminal = mark(terminal, MIDDLE_MARK);
         div().flex().flex_col().flex_1().min_h_0().child(terminal)
     }

@@ -4,8 +4,9 @@ use taco_plugin::{posts_for, question_for};
 use taco_protocol::routes::{AGENT_HOOK, CONTEXT, SESSION_END, SESSION_START, SESSION_STATE, STOP};
 use taco_protocol::{
     AgentHookBody, ContextAnswer, FindAnswer, FindAsk, FindAskBody, FoundLine, FoundPlace,
-    FoundSession, FoundSessions, FoundTopic, FoundTopics, HarnessId, LineFrom, Reach,
-    SessionEndBody, SessionStartBody, SessionState, SessionStateBody, StopAnswer,
+    FoundSession, FoundSessions, FoundTopic, FoundTopics, HarnessId, LineFrom, MapAnswer, MapAsk,
+    MapAskBody, PictureRoom, Reach, SessionEndBody, SessionStartBody, SessionState,
+    SessionStateBody, StopAnswer,
 };
 
 const PIDS: [u32; 2] = [42, 7];
@@ -202,6 +203,22 @@ fn the_wire_bodies_and_answers_are_pinned() {
         }
     );
     round_trips!(StopAnswer, "{}", StopAnswer::default());
+    round_trips!(
+        MapAskBody,
+        r#"{"pids":[42,7],"ask":{"action":"picture_room"}}"#,
+        MapAskBody {
+            pids: PIDS.to_vec(),
+            ask: MapAsk::PictureRoom,
+        }
+    );
+    round_trips!(
+        MapAnswer,
+        r#"{"picture_room":{"width":960.0,"height":622.0}}"#,
+        MapAnswer::PictureRoom(PictureRoom {
+            width: 960.,
+            height: 622.,
+        })
+    );
 
     round_trips!(
         FindAskBody,

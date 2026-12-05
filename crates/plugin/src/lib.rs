@@ -1,6 +1,7 @@
 mod allow;
 mod ancestors;
 mod ask;
+mod draw_tool;
 mod endpoint;
 mod find_tool;
 mod folder;

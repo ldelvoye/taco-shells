@@ -4,14 +4,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Bounds, Context, ImageFormat, Pixels, RenderImage, SMOOTH_SVG_SCALE_FACTOR, Task,
-    Window,
+    App, AppContext, Bounds, Canvas, Context, ImageFormat, Pixels, RenderImage,
+    SMOOTH_SVG_SCALE_FACTOR, Styled, Task, Window, canvas,
 };
+use taco_protocol::PictureRoom;
 
 use super::WindowView;
 use crate::picture_place::{Extent, Place, actual_size, fit_width, kept_inside, scrolled, zoomed};
 use crate::picture_view::PictureShown;
-use crate::shared_view::{Content, Picture};
+use crate::shared_view::{Content, Picture, picture_room, rethemed};
 
 // gpui renders an SVG at most this many pixels a side; a larger ask comes back scaled down.
 const SHARP_MOST_PIXELS: f32 = 8192.;
@@ -32,6 +33,7 @@ pub(super) struct PictureState {
     /// Until the user moves or zooms the picture, it is fitted again whenever the room changes size.
     follows_fit: bool,
     room: Rc<Cell<Bounds<Pixels>>>,
+    middle: Rc<Cell<Bounds<Pixels>>>,
     sharp: Option<Sharp>,
     drag: Option<PictureDrag>,
     /// The pixels per point last asked for; a render that ends for another is thrown away.
@@ -49,6 +51,7 @@ impl PictureState {
             place: None,
             follows_fit: true,
             room: Rc::default(),
+            middle: Rc::default(),
             sharp: None,
             drag: None,
             asked: None,
@@ -59,12 +62,16 @@ impl PictureState {
     }
 
     pub(super) fn reset(&mut self) {
-        if let Some(sharp) = self.sharp.take() {
-            self.discarded.push(sharp.image);
-        }
+        self.forget_renders();
         self.place = None;
         self.follows_fit = true;
         self.drag = None;
+    }
+
+    fn forget_renders(&mut self) {
+        if let Some(sharp) = self.sharp.take() {
+            self.discarded.push(sharp.image);
+        }
         self.asked = None;
         self.render_running = false;
         self.rendering = None;
@@ -266,6 +273,53 @@ impl WindowView {
         cx.notify();
     }
 
+    /// An invisible canvas over the middle that records its bounds, for the room told to an agent while no picture is open.
+    pub(super) fn middle_recorder(&self) -> Canvas<()> {
+        let middle = self.picture.middle.clone();
+        let record = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+            middle.set(bounds);
+        };
+        canvas(record, |_, (), _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+    }
+
+    pub(super) fn picture_room_now(&self) -> PictureRoom {
+        let size = self.picture.middle.get().size;
+        let middle = Extent {
+            width: f32::from(size.width),
+            height: f32::from(size.height),
+        };
+        let mut room = picture_room(middle);
+        // An open picture's own room is the measured one; the middle's only works it out.
+        if self.opened_picture().is_some()
+            && let Some(measured) = self.picture.measured_room()
+        {
+            room = measured;
+        }
+        PictureRoom {
+            width: room.width,
+            height: room.height,
+        }
+    }
+
+    pub(super) fn retheme_opened(&mut self, cx: &mut Context<Self>) {
+        let Some(opened) = &mut self.activity.opened else {
+            return;
+        };
+        let Content::Image(picture) = &opened.content else {
+            return;
+        };
+        let Some(recoloured) = rethemed(picture, &self.look) else {
+            return;
+        };
+        opened.content = Content::Image(recoloured);
+        self.picture.forget_renders();
+        cx.notify();
+    }
+
     fn opened_picture(&self) -> Option<Picture> {
         let opened = self.activity.opened.as_ref()?;
         let Content::Image(picture) = &opened.content else {
@@ -330,6 +384,19 @@ mod tests {
 
         let down = scrolled(opened, TALL, ROOM, 0., -50.);
         state.taken_by_hand(down);
+        assert!(!state.follows_fit);
+    }
+
+    #[test]
+    fn a_recoloured_picture_keeps_its_zoom_and_place() {
+        let mut state = PictureState::new();
+        state.take_room(TALL, ROOM);
+        let opened = fit_width(TALL, ROOM);
+        let zoomed_in = zoomed(opened, TALL, ROOM, 2., (0., 0.));
+        state.taken_by_hand(zoomed_in);
+
+        state.forget_renders();
+        assert_eq!(state.place, Some(zoomed_in));
         assert!(!state.follows_fit);
     }
 

@@ -5,8 +5,9 @@ mod harness;
 
 pub use claude::CLAUDE;
 pub use claude::{
-    ACTIVITY_SERVER, ACTIVITY_TOOLS, FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS,
-    SHARE_TOOL, activity_tool_of, activity_tool_prefix, is_find_tool, is_map_tool, reduced_payload,
+    ACTIVITY_SERVER, ACTIVITY_TOOLS, DRAW_TOOL, FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL,
+    SHARE_KINDS, SHARE_TOOL, activity_tool_of, activity_tool_prefix, is_draw_tool, is_find_tool,
+    is_map_tool, reduced_payload,
 };
 pub use harness::{
     AgentTitle, EntryRead, Found, Harness, HarnessSetup, HookFields, LiveSession, LiveSessions,

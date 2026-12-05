@@ -9,6 +9,8 @@ pub const PANEL_TEXT: &str = concat!(
     "\n\n",
     "A fourth tool, `find`, reads instead of writing: it tells you which agent sessions in this window are working on something, from what they have already written, without waking them. Use it before messaging other agents to ask what they are on, then message only the ones it names.",
     "\n\n",
+    "A fifth, `draw`, is for pictures: before you draw a diagram or a graphic for the user, call it. It gives the room the picture has in this window, the colours to name so it follows the theme, and the rules for drawing it.",
+    "\n\n",
     "Write for a reader who glances at the panel between other things: high level, plain words, the outcome before the detail.",
     "\n\n",
     "When to write, so the panel is never empty while you work: set `now` before your first step. Write a `note` as each piece of work lands, and at the latest before your final reply. When you write something the user should read, a plan, a report or a diagram, `share` it.",

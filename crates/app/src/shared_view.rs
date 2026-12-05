@@ -14,6 +14,7 @@ use taco_protocol::{SharedTarget, SharedThing, TerminalId};
 
 use crate::look::{FONT_FAMILY, Look, SMALL_TEXT_SIZE, TEXT_SIZE, TITLE_BAR_HEIGHT};
 use crate::parts::{back_button, bordered_button};
+use crate::picture_colours::{filled_in, names_colours};
 use crate::picture_place::Extent;
 use crate::picture_view::{PictureShown, picture_buttons, picture_view};
 use crate::window::WindowView;
@@ -77,6 +78,8 @@ pub enum Content {
 pub struct Picture {
     pub image: Arc<Image>,
     pub own: Extent,
+    /// An SVG's text with its colour names still in it, kept to fill in again when the theme changes.
+    pub themed: Option<Arc<str>>,
 }
 
 /// Whether a click opens the thing; a pull request seen with no link has nothing to open.
@@ -126,7 +129,7 @@ fn read_regular(candidate: &Path, limit: u64) -> Result<Vec<u8>, &'static str> {
 }
 
 /// What a shared file shows as; only a regular file is read, and no more than it would show.
-pub fn file_content(path: &str) -> Content {
+pub fn file_content(path: &str, look: &Look) -> Content {
     let candidate = Path::new(path);
     let not_found = Content::Gone(format!("Not found at {path}"));
     if !candidate.is_absolute() {
@@ -148,13 +151,8 @@ pub fn file_content(path: &str) -> Content {
             Ok(bytes) => bytes,
             Err(reason) => return reveal(shown_path, reason),
         };
-        let Some(own) = own_extent(format, &bytes) else {
+        let Some(picture) = picture_of(format, bytes, look) else {
             return reveal(shown_path, NOT_DRAWABLE);
-        };
-        let image = Image::from_bytes(format, bytes);
-        let picture = Picture {
-            image: Arc::new(image),
-            own,
         };
         return Content::Image(picture);
     }
@@ -183,6 +181,63 @@ pub fn body_content(body: Option<String>) -> Content {
         Some(text) => text_content(text),
         None => Content::Gone(NO_LONGER_KEPT.to_string()),
     }
+}
+
+fn picture_of(format: ImageFormat, bytes: Vec<u8>, look: &Look) -> Option<Picture> {
+    let themed = themed_text(format, &bytes);
+    let Some(themed) = themed else {
+        let own = own_extent(format, &bytes)?;
+        let image = Image::from_bytes(format, bytes);
+        return Some(Picture {
+            image: Arc::new(image),
+            own,
+            themed: None,
+        });
+    };
+    let image = filled_image(&themed, look);
+    let own = own_extent(format, &image.bytes)?;
+    Some(Picture {
+        image: Arc::new(image),
+        own,
+        themed: Some(themed),
+    })
+}
+
+fn themed_text(format: ImageFormat, bytes: &[u8]) -> Option<Arc<str>> {
+    if format != ImageFormat::Svg {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !names_colours(text) {
+        return None;
+    }
+    Some(Arc::from(text))
+}
+
+fn filled_image(themed: &str, look: &Look) -> Image {
+    let filled = filled_in(themed, look);
+    let bytes = filled.into_bytes();
+    Image::from_bytes(ImageFormat::Svg, bytes)
+}
+
+/// The room a picture has when opened in a middle of this size: what the header and the padding leave.
+pub fn picture_room(middle: Extent) -> Extent {
+    let padding = BODY_PADDING * 2.;
+    let inside_width = middle.width - padding;
+    let inside_height = middle.height - TITLE_BAR_HEIGHT - padding;
+    let width = inside_width.max(0.);
+    let height = inside_height.max(0.);
+    Extent { width, height }
+}
+
+pub fn rethemed(picture: &Picture, look: &Look) -> Option<Picture> {
+    let themed = picture.themed.clone()?;
+    let image = filled_image(&themed, look);
+    Some(Picture {
+        image: Arc::new(image),
+        own: picture.own,
+        themed: Some(themed),
+    })
 }
 
 fn own_extent(format: ImageFormat, bytes: &[u8]) -> Option<Extent> {
@@ -400,7 +455,10 @@ fn reveal_button(path: &Path, look: &Look, cx: &mut Context<WindowView>) -> impl
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use taco_settings::Appearance;
+
     use super::*;
+    use crate::picture_colours::colour_of;
 
     #[test]
     fn an_image_is_known_by_its_extension_in_any_case() {
@@ -451,21 +509,22 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("taco-shared-view-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let at = |name: &str| folder.join(name).to_string_lossy().into_owned();
+        let look = Look::new(Appearance::Light);
 
         fs::write(at("plan.md"), "# Plan\n").unwrap();
         let plan = Content::Text {
             shown: "# Plan\n".to_string(),
             cut: false,
         };
-        assert_eq!(file_content(&at("plan.md")), plan);
+        assert_eq!(file_content(&at("plan.md"), &look), plan);
 
         fs::write(at("binary.bin"), [b'a', 0, b'b']).unwrap();
-        let binary = file_content(&at("binary.bin"));
+        let binary = file_content(&at("binary.bin"), &look);
         assert!(matches!(binary, Content::Reveal { .. }), "{binary:?}");
 
         let over_a_megabyte = vec![b'a'; MAX_TEXT_BYTES as usize + 1];
         fs::write(at("large.log"), over_a_megabyte).unwrap();
-        let too_large = file_content(&at("large.log"));
+        let too_large = file_content(&at("large.log"), &look);
         let refused = Content::Reveal {
             path: PathBuf::from(at("large.log")),
             reason: TOO_LARGE_TEXT.to_string(),
@@ -479,7 +538,7 @@ mod tests {
             .open(at("logo.PNG"))
             .unwrap();
         picture.set_len(MAX_IMAGE_BYTES + 1).unwrap();
-        let too_large_picture = file_content(&at("logo.PNG"));
+        let too_large_picture = file_content(&at("logo.PNG"), &look);
         assert!(
             matches!(too_large_picture, Content::Reveal { .. }),
             "{too_large_picture:?}"
@@ -490,7 +549,7 @@ mod tests {
             .unwrap();
         fs::write(at("logo.PNG"), encoded.into_inner()).unwrap();
         picture.set_len(MAX_TEXT_BYTES + 1).unwrap();
-        let Content::Image(read) = file_content(&at("logo.PNG")) else {
+        let Content::Image(read) = file_content(&at("logo.PNG"), &look) else {
             panic!("logo.PNG did not open as an image");
         };
         assert_eq!(read.image.format, ImageFormat::Png);
@@ -503,7 +562,7 @@ mod tests {
 
         fs::write(at("private.png"), "secret").unwrap();
         fs::set_permissions(at("private.png"), fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable_picture = file_content(&at("private.png"));
+        let unreadable_picture = file_content(&at("private.png"), &look);
         let not_drawn = Content::Reveal {
             path: PathBuf::from(at("private.png")),
             reason: UNREADABLE.to_string(),
@@ -513,7 +572,7 @@ mod tests {
 
         fs::write(at("private.md"), "secret").unwrap();
         fs::set_permissions(at("private.md"), fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable = file_content(&at("private.md"));
+        let unreadable = file_content(&at("private.md"), &look);
         let expected = Content::Reveal {
             path: PathBuf::from(at("private.md")),
             reason: UNREADABLE.to_string(),
@@ -521,14 +580,20 @@ mod tests {
         assert_eq!(unreadable, expected);
         fs::set_permissions(at("private.md"), fs::Permissions::from_mode(0o600)).unwrap();
 
-        let not_regular = file_content(&folder.to_string_lossy());
+        let not_regular = file_content(&folder.to_string_lossy(), &look);
         assert!(
             matches!(not_regular, Content::Reveal { .. }),
             "{not_regular:?}"
         );
-        assert!(matches!(file_content(&at("missing.md")), Content::Gone(_)));
+        assert!(matches!(
+            file_content(&at("missing.md"), &look),
+            Content::Gone(_)
+        ));
         // The test runs in the crate's folder, where this relative path does exist.
-        assert!(matches!(file_content("Cargo.toml"), Content::Gone(_)));
+        assert!(matches!(
+            file_content("Cargo.toml", &look),
+            Content::Gone(_)
+        ));
 
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -546,10 +611,11 @@ mod tests {
             ),
             ("gzipped.svg", &[0x1f, 0x8b, 0x08, 0x00]),
         ];
+        let look = Look::new(Appearance::Light);
         for (name, held) in cases {
             let path = folder.join(name);
             fs::write(&path, held).unwrap();
-            let shown = file_content(&path.to_string_lossy());
+            let shown = file_content(&path.to_string_lossy(), &look);
             let by_its_path = Content::Reveal {
                 path,
                 reason: NOT_DRAWABLE.to_string(),
@@ -557,5 +623,110 @@ mod tests {
             assert_eq!(shown, by_its_path, "{name}");
         }
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn themed_file(name: &str, held: &str) -> String {
+        let folder = std::env::temp_dir().join(format!("taco-themed-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, held).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn opened_picture(content: Content) -> Picture {
+        let Content::Image(picture) = content else {
+            panic!("not opened as a picture: {content:?}");
+        };
+        picture
+    }
+
+    #[test]
+    fn an_svg_that_names_no_colour_keeps_its_bytes() {
+        let light = Look::new(Appearance::Light);
+        let logo = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../branding/icons/taco-shells.svg"
+        );
+        let misspelled = themed_file(
+            "misspelled.svg",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="{{txt}}"/></svg>"#,
+        );
+        for path in [logo, misspelled.as_str()] {
+            let content = file_content(path, &light);
+            let picture = opened_picture(content);
+            assert_eq!(picture.themed, None, "{path}");
+            let held = fs::read(path).unwrap();
+            assert_eq!(picture.image.bytes, held, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_themed_picture_is_filled_in_for_the_look_it_is_read_with() {
+        let dark = Look::new(Appearance::Dark);
+        let path = themed_file(
+            "themed.svg",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><rect width="30" height="20" fill="{{text}}"/></svg>"#,
+        );
+        let content = file_content(&path, &dark);
+        let picture = opened_picture(content);
+        let drawn = String::from_utf8(picture.image.bytes.clone()).unwrap();
+        let dark_text = colour_of("text", &dark).unwrap();
+        assert!(drawn.contains(&dark_text), "{drawn}");
+        assert!(!drawn.contains("{{"), "{drawn}");
+        let own = Extent {
+            width: 30.,
+            height: 20.,
+        };
+        assert_eq!(picture.own, own);
+    }
+
+    #[test]
+    fn the_room_is_the_middle_less_the_header_and_the_padding() {
+        let middle = Extent {
+            width: 1000.,
+            height: 700.,
+        };
+        let room = Extent {
+            width: 960.,
+            height: 622.,
+        };
+        assert_eq!(picture_room(middle), room);
+
+        let tiny = Extent {
+            width: 30.,
+            height: 50.,
+        };
+        let nothing = Extent {
+            width: 0.,
+            height: 0.,
+        };
+        assert_eq!(picture_room(tiny), nothing);
+    }
+
+    #[test]
+    fn a_theme_change_recolours_a_themed_picture_and_no_other() {
+        let light = Look::new(Appearance::Light);
+        let dark = Look::new(Appearance::Dark);
+        let path = themed_file(
+            "retheme.svg",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><text fill="{{needs}}">x</text></svg>"#,
+        );
+        let content = file_content(&path, &light);
+        let opened = opened_picture(content);
+
+        let recoloured = rethemed(&opened, &dark).unwrap();
+        let drawn = String::from_utf8(recoloured.image.bytes.clone()).unwrap();
+        let dark_needs = colour_of("needs", &dark).unwrap();
+        assert!(drawn.contains(&dark_needs), "{drawn}");
+        assert_eq!(recoloured.own, opened.own);
+        assert_eq!(recoloured.themed, opened.themed);
+
+        let logo = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../branding/icons/taco-shells.svg"
+        );
+        let plain_content = file_content(logo, &light);
+        let plain = opened_picture(plain_content);
+        assert_eq!(rethemed(&plain, &dark), None);
     }
 }

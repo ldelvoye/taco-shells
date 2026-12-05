@@ -3,10 +3,11 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use taco_agents::{
-    ACTIVITY_TOOLS, FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL,
+    ACTIVITY_TOOLS, DRAW_TOOL, FIND_TOOL, MAP_TOOL, NOTE_TOOL, NOW_TOOL, SHARE_KINDS, SHARE_TOOL,
 };
 use taco_protocol::{FindAnswer, FindAsk, MapAnswer, MapAsk};
 
+use crate::draw_tool::draw_result;
 use crate::find_tool::find_result;
 use crate::map_tool::map_result;
 use crate::tools::tools;
@@ -214,7 +215,8 @@ fn call_result(params: &Value, serving: bool, asks: &Asks) -> Result<Value, Fail
     let is_activity_tool = ACTIVITY_TOOLS.contains(&name);
     let is_map = name == MAP_TOOL;
     let is_find = name == FIND_TOOL;
-    let is_known = is_activity_tool || is_map || is_find;
+    let is_draw = name == DRAW_TOOL;
+    let is_known = is_activity_tool || is_map || is_find || is_draw;
     if !(serving && is_known) {
         return Err(Failure {
             code: INVALID_PARAMS,
@@ -227,6 +229,9 @@ fn call_result(params: &Value, serving: bool, asks: &Asks) -> Result<Value, Fail
     }
     if is_find {
         return Ok(find_result(params.get("arguments"), asks.find));
+    }
+    if is_draw {
+        return Ok(draw_result(asks.map));
     }
 
     let problem = argument_problem(name, params.get("arguments"));
@@ -315,6 +320,7 @@ mod tests {
         let mut expected: Vec<&str> = ACTIVITY_TOOLS.to_vec();
         expected.push(MAP_TOOL);
         expected.push(FIND_TOOL);
+        expected.push(DRAW_TOOL);
         assert_eq!(names, expected);
         assert_eq!(replies[3]["result"]["content"][0]["text"], "Noted.");
         assert_eq!(replies[4]["error"]["code"], -32602);
