@@ -153,37 +153,49 @@ pub(crate) fn topics(read: Vec<ReadSession>, text: Option<&str>) -> FoundTopics 
     }
     let mut by_topic: BTreeMap<String, Mentions> = BTreeMap::new();
     for session in read {
-        let ordered = newest_first(&session.written);
-        let mut met_here = BTreeSet::new();
-        for line in ordered {
-            let found_topics = topics_in(&line.text);
-            for topic in found_topics {
-                if met_here.contains(&topic) {
-                    continue;
-                }
-                let topic_lower = lowercase(&topic);
-                let is_wanted = match &wanted {
-                    Some(wanted) => topic_lower.contains(wanted.as_str()),
-                    None => true,
-                };
-                if !is_wanted {
-                    continue;
-                }
-                met_here.insert(topic.clone());
-                let as_written = written_form(&topic);
-                let cut = cut_around(&line.text, &as_written);
-                let newest_line = FoundLine {
-                    at_ms: line.at_ms,
-                    from: line.from,
-                    text: cut,
-                };
-                let mut found = session.found.clone();
-                found.lines = vec![newest_line];
-                let key = newness(line.at_ms);
-                mention(&mut by_topic, topic, key, found);
+        mention_topics(&mut by_topic, &session, wanted.as_deref());
+    }
+    newest_topics(by_topic)
+}
+
+fn mention_topics(
+    by_topic: &mut BTreeMap<String, Mentions>,
+    session: &ReadSession,
+    wanted: Option<&str>,
+) {
+    let ordered = newest_first(&session.written);
+    let mut met_here = BTreeSet::new();
+    for line in ordered {
+        let found_topics = topics_in(&line.text);
+        for topic in found_topics {
+            if met_here.contains(&topic) {
+                continue;
             }
+            let topic_lower = lowercase(&topic);
+            let is_wanted = match wanted {
+                Some(wanted) => topic_lower.contains(wanted),
+                None => true,
+            };
+            if !is_wanted {
+                continue;
+            }
+            met_here.insert(topic.clone());
+            let as_written = written_form(&topic);
+            let cut = cut_around(&line.text, &as_written);
+            let newest_line = FoundLine {
+                at_ms: line.at_ms,
+                from: line.from,
+                text: cut,
+            };
+            let mut found = session.found.clone();
+            found.lines = vec![newest_line];
+            let key = newness(line.at_ms);
+            mention(by_topic, topic, key, found);
         }
     }
+}
+
+fn newest_topics(by_topic: BTreeMap<String, Mentions>) -> FoundTopics {
     let mut mentioned: Vec<Mentions> = by_topic.into_values().collect();
     mentioned.sort_by_key(|mentions| Reverse(mentions.newest));
     let left_out = mentioned.len().saturating_sub(MAX_TOPICS);
