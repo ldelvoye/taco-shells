@@ -5,26 +5,16 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, Div, ImageSource, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement,
-    PinchEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px,
+    PinchEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Stateful, Styled,
+    StyledImage, Window, canvas, div, img, px,
 };
 
-use crate::look::Look;
 use crate::picture_place::Place;
 use crate::shared_view::{BODY_PADDING, Picture};
 use crate::window::WindowView;
 
 const BODY_ID: &str = "picture-body";
-const FIT_WIDTH_ID: &str = "picture-fit-width";
-const ACTUAL_SIZE_ID: &str = "picture-actual-size";
-const FIT_WIDTH: &str = "Fit width";
-const ACTUAL_SIZE: &str = "Actual size";
 const SCROLL_ZOOM_STEP: f32 = 1.12;
-const CONTROL_SIZE: f32 = 22.0;
-const CONTROL_WIDE_PADDING: f32 = 7.0;
-const CONTROL_RADIUS: f32 = 6.0;
-const CONTROL_GAP: f32 = 3.0;
-const CONTROL_TEXT_SIZE: f32 = 11.5;
 
 pub(crate) struct PictureShown {
     pub(crate) place: Option<Place>,
@@ -147,39 +137,6 @@ fn gestures(
         .on_mouse_up_out(MouseButton::Left, released_outside)
         .on_scroll(scrolled)
         .on_pinch(pinched)
-}
-
-/// "Fit width" and "Actual size", for the opened view's header.
-pub(crate) fn picture_buttons(look: &Look, cx: &mut Context<WindowView>) -> Div {
-    let fit = control_button(FIT_WIDTH_ID, FIT_WIDTH, look)
-        .on_click(cx.listener(|view, _, _, cx| view.picture_fit_width(cx)));
-    let actual = control_button(ACTUAL_SIZE_ID, ACTUAL_SIZE, look)
-        .on_click(cx.listener(|view, _, _, cx| view.picture_actual_size(cx)));
-    div()
-        .flex()
-        .flex_none()
-        .gap(px(CONTROL_GAP))
-        .child(fit)
-        .child(actual)
-}
-
-fn control_button(id: &'static str, label: &str, look: &Look) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(px(CONTROL_SIZE))
-        .px(px(CONTROL_WIDE_PADDING))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(look.hairline)
-        .bg(look.panels)
-        .text_color(look.text)
-        .text_size(px(CONTROL_TEXT_SIZE))
-        .cursor_pointer()
-        .child(label.to_string())
 }
 
 fn point_within(room: &Cell<Bounds<Pixels>>, position: Point<Pixels>) -> (f32, f32) {

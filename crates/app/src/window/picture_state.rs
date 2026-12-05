@@ -10,7 +10,7 @@ use gpui::{
 use taco_protocol::PictureRoom;
 
 use super::WindowView;
-use crate::picture_place::{Extent, Place, actual_size, fit_width, kept_inside, scrolled, zoomed};
+use crate::picture_place::{Extent, Place, fit_width, kept_inside, scrolled, zoomed};
 use crate::picture_view::PictureShown;
 use crate::shared_view::{Content, Picture, picture_room, rethemed};
 
@@ -252,25 +252,6 @@ impl WindowView {
 
     pub(crate) fn picture_released(&mut self) {
         self.picture.drag = None;
-    }
-
-    pub(crate) fn picture_fit_width(&mut self, cx: &mut Context<Self>) {
-        let Some((_, own, room)) = self.picture_frame() else {
-            return;
-        };
-        let fitted = fit_width(own, room);
-        self.picture.place = Some(fitted);
-        self.picture.follows_fit = true;
-        cx.notify();
-    }
-
-    pub(crate) fn picture_actual_size(&mut self, cx: &mut Context<Self>) {
-        let Some((_, own, room)) = self.picture_frame() else {
-            return;
-        };
-        let actual = actual_size(own, room);
-        self.picture.taken_by_hand(actual);
-        cx.notify();
     }
 
     /// An invisible canvas over the middle that records its bounds, for the room told to an agent while no picture is open.

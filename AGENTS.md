@@ -100,7 +100,7 @@ The window keeps its view state in `window/`, one file per part, each holding th
 - `shortcuts_state.rs` (`ShortcutsState`): the search, and the shortcut being set.
 - `activity_state.rs` (`ActivityState`): the log, what is unfolded, the thing opened in the middle, and the last agent map the workspace sent.
 - `map_state.rs` (`MapState`): the agent map's layout, a camera for the pinned map and one for the full view, and the subagent the log is narrowed to.
-- `picture_state.rs` (`PictureState`): the opened picture's zoom and place, whether it still follows "Fit width", the room it is drawn in, and an SVG's sharper render for the current zoom. Opening or closing a thing resets it. Where a picture sits is worked out by pure functions in `picture_place.rs`, and its drawing and gestures are in `picture_view.rs`.
+- `picture_state.rs` (`PictureState`): the opened picture's zoom and place, whether it is still fitted to the room's width, the room it is drawn in, and an SVG's sharper render for the current zoom. Opening or closing a thing resets it. Where a picture sits is worked out by pure functions in `picture_place.rs`, and its drawing and gestures are in `picture_view.rs`.
 - `pages.rs` (`PagesState`).
 - `keyboard.rs` (`KeyboardState`): the window's focus, and the flags a part sets to ask for the keyboard, which `show_terminals` reads on the next frame.
 - `arrangement.rs` (`ArrangementState`): drags, resizes, the slot and the popup.
