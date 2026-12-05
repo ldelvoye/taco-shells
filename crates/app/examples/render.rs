@@ -2,7 +2,8 @@
 //!
 //! Gestures, in window points, played in order: `click:X,Y`, `rightclick:X,Y`, `drag:X,Y:X,Y`,
 //! `hold:X,Y:X,Y` for a drag still under way when the window is drawn, `type:TEXT` to type each
-//! character, and `key:NAME` for one keystroke such as `enter`.
+//! character, `key:NAME` for one keystroke such as `enter`, `zoom:X,Y:STEPS` for wheel steps
+//! with Command held, `pinch:X,Y:DELTA`, and `theme:light` or `theme:dark` to switch theme.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,7 +13,7 @@ use taco_app::Fixture;
 use taco_app::render::{Gesture, render_png};
 use taco_settings::Appearance;
 
-const USAGE: &str = "usage: render <mixed|quiet|empty|broken|paths|switches|brokenkeys|agentmap> <light|dark> <out.png> [width:POINTS] [panel:POINTS] [click:X,Y|rightclick:X,Y|drag:X,Y:X,Y|hold:X,Y:X,Y|scroll:X,Y:DOWN|hover:X,Y|type:TEXT|key:NAME|wait:MS]...";
+const USAGE: &str = "usage: render <mixed|quiet|empty|broken|paths|switches|brokenkeys|agentmap> <light|dark> <out.png> [width:POINTS] [panel:POINTS] [click:X,Y|rightclick:X,Y|drag:X,Y:X,Y|hold:X,Y:X,Y|scroll:X,Y:DOWN|zoom:X,Y:STEPS|pinch:X,Y:DELTA|theme:light|theme:dark|hover:X,Y|type:TEXT|key:NAME|wait:MS]...";
 const WIDTH_PREFIX: &str = "width:";
 const PANEL_PREFIX: &str = "panel:";
 
@@ -108,6 +109,16 @@ fn gesture_from(text: &str) -> Option<Gesture> {
             let distance: f32 = by.parse().ok()?;
             Some(Gesture::Scroll(point_from(at)?, px(distance)))
         }
+        ("zoom", [at, steps]) => {
+            let steps: i32 = steps.parse().ok()?;
+            Some(Gesture::Zoom(point_from(at)?, steps))
+        }
+        ("pinch", [at, delta]) => {
+            let delta: f32 = delta.parse().ok()?;
+            Some(Gesture::Pinch(point_from(at)?, delta))
+        }
+        ("theme", ["light"]) => Some(Gesture::Theme(Appearance::Light)),
+        ("theme", ["dark"]) => Some(Gesture::Theme(Appearance::Dark)),
         _ => None,
     }
 }

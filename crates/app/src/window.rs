@@ -235,7 +235,7 @@ impl WindowView {
         }
     }
 
-    #[cfg(feature = "drive")]
+    #[cfg(any(feature = "drive", feature = "render"))]
     pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         let appearance_before = self.look.appearance;
         self.look = look;
