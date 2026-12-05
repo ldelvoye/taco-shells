@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, AppContext, HeadlessAppContext, Keystroke, MouseButton, MouseMoveEvent,
-    Pixels, PlatformInput, Point, Result, ScrollDelta, ScrollEvent, point, px, size,
+    AnyWindowHandle, AppContext, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
+    MouseMoveEvent, PinchEvent, Pixels, PlatformInput, Point, Result, ScrollDelta, ScrollEvent,
+    point, px, size,
 };
 use taco_settings::Appearance;
 
@@ -42,6 +43,12 @@ pub enum Gesture {
     Scroll(Point<Pixels>, Pixels),
     /// The pointer moved to a point with no button held, and rested there long enough for a tooltip.
     Hover(Point<Pixels>),
+    /// The wheel turned over a point with Command held, one event per step: positive zooms in.
+    Zoom(Point<Pixels>, i32),
+    /// A pinch over a point: 0.1 is a tenth larger.
+    Pinch(Point<Pixels>, f32),
+    /// The window's theme switched, as a change of setting does.
+    Theme(Appearance),
 }
 
 /// Writes the window, drawn from `fixture` in `appearance` after `gestures`, to a PNG at `out`.
@@ -153,6 +160,44 @@ fn play(cx: &mut HeadlessAppContext, window: AnyWindowHandle, gesture: &Gesture)
             };
             send(cx, window, PlatformInput::MouseMove(moved))?;
             cx.advance_clock(REST);
+            draw(cx, window)
+        }
+        Gesture::Zoom(at, steps) => {
+            let mut upward = px(1.);
+            if *steps < 0 {
+                upward = px(-1.);
+            }
+            let command_held = Modifiers {
+                platform: true,
+                ..Default::default()
+            };
+            for _ in 0..steps.unsigned_abs() {
+                let turned = ScrollEvent {
+                    position: *at,
+                    delta: ScrollDelta::Pixels(point(px(0.), upward)),
+                    modifiers: command_held,
+                    ..Default::default()
+                };
+                send(cx, window, PlatformInput::Scroll(turned))?;
+            }
+            Ok(())
+        }
+        Gesture::Pinch(at, delta) => {
+            let pinched = PinchEvent {
+                position: *at,
+                delta: *delta,
+                ..Default::default()
+            };
+            send(cx, window, PlatformInput::Pinch(pinched))
+        }
+        Gesture::Theme(appearance) => {
+            let look = Look::new(*appearance);
+            cx.update_window(window, |root, _, cx| {
+                let Ok(view) = root.downcast::<WindowView>() else {
+                    return;
+                };
+                view.update(cx, |view, cx| view.set_look(look, cx));
+            })?;
             draw(cx, window)
         }
     }
