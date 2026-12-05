@@ -23,7 +23,7 @@ use taco_protocol::TOKEN_FILE_NAME;
 
 use find_asks::ask_find;
 pub use find_asks::{FIND_NOT_ANSWERED, FindQuestion};
-use http::{body_cap, drain_body, parse_head, read_body, read_head, write_response};
+use http::{Head, body_cap, drain_body, parse_head, read_body, read_head, write_response};
 pub use map_asks::MapQuestion;
 use map_asks::ask_map;
 use messages::parse_message;
@@ -195,71 +195,74 @@ fn serve(listener: &TcpListener, stopping: &AtomicBool, serving: &Serving) {
     }
 }
 
-fn handle(mut stream: TcpStream, deadline: Instant, serving: &Serving) {
-    let token = serving.token.as_str();
-    let on_event = &serving.on_event;
-    let Some((head_bytes, leftover)) = read_head(&mut stream, deadline) else {
-        return;
-    };
-    let answer_by = Instant::now() + serving.answer_window;
-    let Some(head) = parse_head(&head_bytes) else {
-        write_response(&mut stream, 400, None);
-        return;
+fn admitted_head(
+    stream: &mut TcpStream,
+    head_bytes: &[u8],
+    leftover_len: usize,
+    deadline: Instant,
+) -> Option<Head> {
+    let Some(head) = parse_head(head_bytes) else {
+        write_response(stream, 400, None);
+        return None;
     };
 
     if head.method != "POST" {
-        write_response(&mut stream, 404, None);
-        return;
+        write_response(stream, 404, None);
+        return None;
     }
 
     // A browser sends Origin on every cross-origin POST and curl never does, and only our scripts and promote call this port.
     if head.has_origin {
-        let drained = drain_body(&mut stream, leftover.len(), head.content_length, deadline);
+        let drained = drain_body(stream, leftover_len, head.content_length, deadline);
         if drained {
-            write_response(&mut stream, 403, None);
+            write_response(stream, 403, None);
         }
-        return;
+        return None;
     }
+    Some(head)
+}
 
-    if head.route == UPDATE_CHECK_ROUTE {
-        write_response(&mut stream, 200, None);
-        on_event(ListenerEvent::UpdateCheck);
-        return;
-    }
-
+fn capped_body(
+    stream: &mut TcpStream,
+    head: &Head,
+    leftover: Vec<u8>,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
     let Some(cap) = body_cap(&head.route) else {
-        write_response(&mut stream, 404, None);
-        return;
+        write_response(stream, 404, None);
+        return None;
     };
     if head.chunked {
-        write_response(&mut stream, 400, None);
-        return;
+        write_response(stream, 400, None);
+        return None;
     }
 
     if head.content_length > cap {
-        let drained = drain_body(&mut stream, leftover.len(), head.content_length, deadline);
+        let drained = drain_body(stream, leftover.len(), head.content_length, deadline);
         if drained {
-            write_response(&mut stream, 413, None);
+            write_response(stream, 413, None);
         }
-        return;
+        return None;
     }
 
-    let Some(body) = read_body(&mut stream, leftover, head.content_length, deadline) else {
-        return;
-    };
+    read_body(stream, leftover, head.content_length, deadline)
+}
 
+fn route(mut stream: TcpStream, head: &Head, body: &[u8], answer_by: Instant, serving: &Serving) {
+    let token = serving.token.as_str();
+    let on_event = &serving.on_event;
     let sent_token = head.token.as_deref();
     if head.route == AGENT_MAP {
-        ask_map(stream, sent_token, &body, answer_by, serving);
+        ask_map(stream, sent_token, body, answer_by, serving);
         return;
     }
     if head.route == FIND {
-        ask_find(stream, sent_token, &body, answer_by, serving);
+        ask_find(stream, sent_token, body, answer_by, serving);
         return;
     }
     let is_question = head.route == CONTEXT || head.route == STOP;
     if is_question {
-        ask_question(stream, &head.route, sent_token, &body, answer_by, serving);
+        ask_question(stream, &head.route, sent_token, body, answer_by, serving);
         return;
     }
 
@@ -270,10 +273,33 @@ fn handle(mut stream: TcpStream, deadline: Instant, serving: &Serving) {
     if sent_token != Some(token) {
         return;
     }
-    let message = parse_message(&head.route, &body);
+    let message = parse_message(&head.route, body);
     if let Some(message) = message {
         on_event(ListenerEvent::Hook(message));
     }
+}
+
+fn handle(mut stream: TcpStream, deadline: Instant, serving: &Serving) {
+    let on_event = &serving.on_event;
+    let Some((head_bytes, leftover)) = read_head(&mut stream, deadline) else {
+        return;
+    };
+    let answer_by = Instant::now() + serving.answer_window;
+    let admitted = admitted_head(&mut stream, &head_bytes, leftover.len(), deadline);
+    let Some(head) = admitted else {
+        return;
+    };
+
+    if head.route == UPDATE_CHECK_ROUTE {
+        write_response(&mut stream, 200, None);
+        on_event(ListenerEvent::UpdateCheck);
+        return;
+    }
+
+    let Some(body) = capped_body(&mut stream, &head, leftover, deadline) else {
+        return;
+    };
+    route(stream, &head, &body, answer_by, serving);
 }
 
 #[cfg(test)]
