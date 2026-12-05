@@ -290,6 +290,67 @@ fn answer_without_saving(inputs: &Receiver<Input>) {
     }
 }
 
+fn apply(
+    workspace: &mut Workspace,
+    input: Input,
+    now: u64,
+) -> (Vec<Outbound>, Option<(u64, RequestReply)>) {
+    let mut reply = None;
+    let outputs = match input {
+        Input::Request { request, token } => {
+            let (answer, outputs) = workspace.request(request, now);
+            if let Some(token) = token {
+                reply = Some((token, answer));
+            }
+            outputs
+        }
+        Input::Activity(request) => workspace.activity(request),
+        Input::Report(report) => workspace.runtime_report(report, now),
+        Input::RuntimeDied(reason) => workspace.runtime_died(&reason, now),
+        Input::Hook(event) => workspace.hook(event, now),
+        Input::SessionContext {
+            session,
+            source,
+            answer,
+        } => {
+            let (context, outputs) = workspace.session_context(
+                &session.terminal,
+                &session.harness,
+                &session.session_id,
+                &source,
+                now,
+            );
+            // the asker may have stopped waiting, and then nobody needs the answer
+            let _ = answer.send(context);
+            outputs
+        }
+        Input::StopNudge { session, answer } => {
+            let nudge =
+                workspace.stop_nudge(&session.terminal, &session.harness, &session.session_id);
+            let _ = answer.send(nudge);
+            Vec::new()
+        }
+        Input::AskedForNote(session) => workspace.asked_for_note(
+            &session.terminal,
+            &session.harness,
+            &session.session_id,
+            now,
+        ),
+        Input::Find { you, ask, answer } => {
+            let found = workspace.find(you.as_ref(), ask);
+            let _ = answer.send(found);
+            Vec::new()
+        }
+        Input::FreezeAndFlush(done) => {
+            workspace.freeze();
+            workspace.flush(now);
+            let _ = done.send(());
+            Vec::new()
+        }
+    };
+    (outputs, reply)
+}
+
 fn run(
     options: Options,
     runtime: &impl RuntimeCommands,
@@ -311,59 +372,7 @@ fn run(
             Next::Closed => return,
         };
         let now = now_ms();
-        let mut reply = None;
-        let outputs = match input {
-            Input::Request { request, token } => {
-                let (answer, outputs) = workspace.request(request, now);
-                if let Some(token) = token {
-                    reply = Some((token, answer));
-                }
-                outputs
-            }
-            Input::Activity(request) => workspace.activity(request),
-            Input::Report(report) => workspace.runtime_report(report, now),
-            Input::RuntimeDied(reason) => workspace.runtime_died(&reason, now),
-            Input::Hook(event) => workspace.hook(event, now),
-            Input::SessionContext {
-                session,
-                source,
-                answer,
-            } => {
-                let (context, outputs) = workspace.session_context(
-                    &session.terminal,
-                    &session.harness,
-                    &session.session_id,
-                    &source,
-                    now,
-                );
-                // the asker may have stopped waiting, and then nobody needs the answer
-                let _ = answer.send(context);
-                outputs
-            }
-            Input::StopNudge { session, answer } => {
-                let nudge =
-                    workspace.stop_nudge(&session.terminal, &session.harness, &session.session_id);
-                let _ = answer.send(nudge);
-                Vec::new()
-            }
-            Input::AskedForNote(session) => workspace.asked_for_note(
-                &session.terminal,
-                &session.harness,
-                &session.session_id,
-                now,
-            ),
-            Input::Find { you, ask, answer } => {
-                let found = workspace.find(you.as_ref(), ask);
-                let _ = answer.send(found);
-                Vec::new()
-            }
-            Input::FreezeAndFlush(done) => {
-                workspace.freeze();
-                workspace.flush(now);
-                let _ = done.send(());
-                Vec::new()
-            }
-        };
+        let (outputs, reply) = apply(&mut workspace, input, now);
         deliver(outputs, reply, runtime, window, published);
     }
 }

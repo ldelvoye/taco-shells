@@ -75,3 +75,7 @@ pub enum WindowOutput {
     MapAsk(MapAsked),
     Services(ServicesOutput),
 }
+
+pub(crate) fn send_to_window(window: &WindowSender, output: ServicesOutput) {
+    let _ = window.unbounded_send(WindowOutput::Services(output));
+}
