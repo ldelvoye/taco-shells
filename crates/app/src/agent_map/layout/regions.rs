@@ -6,6 +6,8 @@ use crate::agent_map::geometry::gap_between;
 const REGION_GAP: f32 = 24.0;
 // How much of a missing gap one step restores.
 const REGION_STRENGTH: f32 = 0.6;
+// How far down the way from one region to another must point for the second to count as below the first.
+const NAME_FACES: f32 = 0.5;
 
 impl<K: Ord + Clone> Layout<K> {
     /// Pushes apart, whole, every two regions that are closer than they may be.
@@ -27,7 +29,14 @@ impl<K: Ord + Clone> Layout<K> {
                 let (gap, way) = gap_between(first_shape, second_shape);
                 let first_padding = regions[first][0].padding;
                 let second_padding = regions[second][0].padding;
-                let wanted = REGION_GAP + first_padding + second_padding;
+                let mut wanted = REGION_GAP + first_padding + second_padding;
+                // A region's name is written above it, so the lower of two regions needs room for it where it faces the upper one.
+                if way.1 > NAME_FACES {
+                    wanted += regions[second][0].name_room;
+                }
+                if way.1 < -NAME_FACES {
+                    wanted += regions[first][0].name_room;
+                }
                 if gap >= wanted {
                     continue;
                 }

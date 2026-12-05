@@ -21,8 +21,8 @@ const GLIDE_TIME: Duration = Duration::from_millis(350);
 const FLOW_STEPS: u32 = 8;
 const FLOW_TICK: Duration = Duration::from_millis(60);
 const TICKS_PER_FRAME: usize = 2;
-// More than the 216 steps a layout takes to cool from a wake.
-const SETTLE_TICKS: usize = 600;
+// More than the steps a layout takes to cool from a wake, the 600 it may hold for a tangle included.
+const SETTLE_TICKS: usize = 1200;
 // How far a press travels, across and down together, before it is a drag and not a click.
 const CLICK_TRAVEL: f32 = 4.0;
 const PINNED_ID: &str = "agent-map-pinned";

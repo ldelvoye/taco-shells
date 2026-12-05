@@ -14,6 +14,10 @@ pub(crate) use spokes::{LINE_CLEARANCE, SPOKE_GAP};
 const HEAT_AT_WAKE: f32 = 0.7;
 // Below this the layout counts as at rest and stops asking for frames.
 const HEAT_AT_REST: f32 = 0.001;
+// The heat the layout holds at while dashed lines are still tangled, so it does not stop partway through untangling them.
+const HEAT_WHILE_TANGLED: f32 = 0.12;
+// The most steps it holds there after one change to the map; a tangle that cannot be undone must not keep it awake.
+const TANGLED_STEPS: u32 = 600;
 const COOLING: f32 = 0.03;
 const DRAG: f32 = 0.6;
 // The pull is weaker sideways than up and down, so the map spreads wide rather than tall.
@@ -83,6 +87,8 @@ pub(crate) struct Hub<K> {
     pub(crate) region: usize,
     /// How far the region is painted beyond its members, the same on every hub of a region; zero when it has no outline.
     pub(crate) padding: f32,
+    /// The room the region's name takes above it, the same on every hub of a region; zero when it has no name.
+    pub(crate) name_room: f32,
 }
 
 /// What the rules about shapes and lines know of the map.
@@ -108,6 +114,8 @@ pub(crate) struct Layout<K: Ord + Clone> {
     springs: Vec<Spring<K>>,
     ties: Ties<K>,
     heat: f32,
+    /// How many more steps it may hold its heat for a tangle, since the map last changed.
+    tangled_steps_left: u32,
 }
 
 impl<K: Ord + Clone> Layout<K> {
@@ -118,6 +126,7 @@ impl<K: Ord + Clone> Layout<K> {
             springs: Vec::new(),
             ties: Ties::default(),
             heat: 0.0,
+            tangled_steps_left: 0,
         }
     }
 
@@ -164,6 +173,7 @@ impl<K: Ord + Clone> Layout<K> {
 
         if changed {
             self.heat = HEAT_AT_WAKE;
+            self.tangled_steps_left = TANGLED_STEPS;
         }
     }
 
@@ -173,6 +183,12 @@ impl<K: Ord + Clone> Layout<K> {
             return false;
         }
         self.heat -= self.heat * COOLING;
+        let ties = std::mem::take(&mut self.ties);
+        let may_hold = self.heat < HEAT_WHILE_TANGLED && self.tangled_steps_left > 0;
+        if may_hold && self.is_tangled(&ties) {
+            self.heat = HEAT_WHILE_TANGLED;
+            self.tangled_steps_left -= 1;
+        }
         self.pull_springs();
 
         let heat = self.heat;
@@ -180,7 +196,6 @@ impl<K: Ord + Clone> Layout<K> {
         push_apart_by_charge(&mut bodies, heat);
         pull_to_centre(&mut bodies, heat);
         // Each rule reads where the ones before it left the bodies heading, so their order is part of the result.
-        let ties = std::mem::take(&mut self.ties);
         self.spread_spokes(&ties);
         self.draw_to_the_edge(&ties);
         self.untangle(&ties);
@@ -455,6 +470,7 @@ mod tests {
             fans: Vec::new(),
             region,
             padding,
+            name_room: 0.0,
         }
     }
 
@@ -589,6 +605,42 @@ mod tests {
         let one = [three[0].clone()];
         layout.sync(&one, springs, Ties::default());
         assert!(!layout.at_rest());
+    }
+
+    #[test]
+    fn a_region_keeps_room_for_its_name_only_from_a_region_above_it() {
+        // "named" starts 60 from "other" on a spring that long: first straight below it, then beside it.
+        let gap_when_named_is_at = |x: f32, y: f32| {
+            let bodies = [
+                wanted("other", 20.0, 0.0, None),
+                wanted("named", 20.0, 0.0, None),
+            ];
+            let named = Hub {
+                name_room: 20.0,
+                ..hub("named", 1, 30.0)
+            };
+            let ties = Ties {
+                hubs: vec![hub("other", 0, 30.0), named],
+                lines: Vec::new(),
+            };
+            let mut layout = Layout::new();
+            layout.sync(&bodies, vec![spring("other", "named", 60.0)], ties.clone());
+            layout.put(&"other", 0.0, 0.0);
+            layout.put(&"named", x, y);
+            layout.settle(1000);
+            let other = layout.shape_of(&[&ties.hubs[0]]).unwrap();
+            let named = layout.shape_of(&[&ties.hubs[1]]).unwrap();
+            let (gap, _) = gap_between(&other, &named);
+            gap
+        };
+
+        let below = gap_when_named_is_at(0.0, 60.0);
+        assert!(below >= 100.0, "below, the regions ended {below} apart");
+        let beside = gap_when_named_is_at(60.0, 0.0);
+        assert!(
+            (80.0..100.0).contains(&beside),
+            "beside, the regions ended {beside} apart"
+        );
     }
 
     #[test]

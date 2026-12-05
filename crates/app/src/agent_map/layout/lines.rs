@@ -1,4 +1,4 @@
-use super::{Hub, Layout, SMALLEST_LINE, Ties, keys_of, regions_of, split_by_weight};
+use super::{Hub, Layout, Line, SMALLEST_LINE, Ties, keys_of, regions_of, split_by_weight};
 use crate::agent_map::geometry::{
     Point, distance_between, nearest_on_segment, segment_to_shape, segments_cross,
 };
@@ -27,6 +27,18 @@ struct InTheWay<'a, K> {
     // How far the group-mates reach along the way, measured from the agent's centre.
     front: f32,
     mates: Vec<&'a Hub<K>>,
+}
+
+struct Blocked<'a, K> {
+    // How far the agent still has to come forward to be clear of its group-mates.
+    short: f32,
+    way: Point,
+    mates: Vec<&'a Hub<K>>,
+}
+
+struct Crossing<'a, K> {
+    hubs: [&'a Hub<K>; 4],
+    spots: [Point; 4],
 }
 
 struct CrossedEnd {
@@ -66,27 +78,42 @@ impl<K: Ord + Clone> Layout<K> {
             for second_index in (first_index + 1)..ties.lines.len() {
                 let first = &ties.lines[first_index];
                 let second = &ties.lines[second_index];
-                let shares_an_end = first.0 == second.0
-                    || first.0 == second.1
-                    || first.1 == second.0
-                    || first.1 == second.1;
-                if shares_an_end {
-                    continue;
-                }
-                let names = [&first.0, &first.1, &second.0, &second.1];
-                let Some(hubs) = hubs_named(ties, names) else {
+                let Some(crossing) = self.crossing_of(ties, first, second) else {
                     continue;
                 };
-                let Some(spots) = self.spots_of(&hubs) else {
-                    continue;
-                };
-                if !segments_cross(spots[0], spots[1], spots[2], spots[3]) {
-                    continue;
-                }
-                self.push_nearest_end_across(&hubs, &spots);
-                self.pull_ends_together(ties, &hubs, &spots);
+                self.push_nearest_end_across(&crossing.hubs, &crossing.spots);
+                self.pull_ends_together(ties, &crossing.hubs, &crossing.spots);
             }
         }
+    }
+
+    /// Whether a dashed line still crosses another, or an agent that talks across regions still has a group-mate in its way.
+    pub(super) fn is_tangled(&self, ties: &Ties<K>) -> bool {
+        for (index, first) in ties.lines.iter().enumerate() {
+            for second in &ties.lines[index + 1..] {
+                let crossing = self.crossing_of(ties, first, second);
+                if crossing.is_some() {
+                    return true;
+                }
+            }
+        }
+        for (first_key, second_key) in &ties.lines {
+            let Some(first) = hub_named(ties, first_key) else {
+                continue;
+            };
+            let Some(second) = hub_named(ties, second_key) else {
+                continue;
+            };
+            if first.region == second.region {
+                continue;
+            }
+            let first_blocked = self.blocked_way(ties, first, second);
+            let second_blocked = self.blocked_way(ties, second, first);
+            if first_blocked.is_some() || second_blocked.is_some() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Pushes a dashed line and what it does not join apart sideways.
@@ -129,35 +156,67 @@ impl<K: Ord + Clone> Layout<K> {
     }
 
     fn pull_to_the_edge(&mut self, ties: &Ties<K>, own: &Hub<K>, peer: &Hub<K>) {
-        let Some(here) = self.ahead(&own.key) else {
+        let Some(blocked) = self.blocked_way(ties, own, peer) else {
             return;
         };
-        let Some(there) = self.ahead(&peer.key) else {
-            return;
-        };
-        let apart = (there.0 - here.0).hypot(there.1 - here.1);
-        if apart < SMALLEST_LINE {
-            return;
-        }
-        let way = ((there.0 - here.0) / apart, (there.1 - here.1) / apart);
-        let Some(in_the_way) = self.mates_in_the_way(ties, own, here, way) else {
-            return;
-        };
-
-        let short = in_the_way.front + EDGE_LEAD;
-        if short <= 0.0 {
-            return;
-        }
-        let share = (short / EDGE_FULL_AT).min(1.0);
+        let way = blocked.way;
+        let share = (blocked.short / EDGE_FULL_AT).min(1.0);
         let pull = share * EDGE_STRENGTH * self.heat;
         let own_keys = keys_of(own);
         let mut their_keys = Vec::new();
-        for mate in &in_the_way.mates {
+        for mate in &blocked.mates {
             their_keys.extend(keys_of(mate));
         }
         let back = pull * own_keys.len() as f32 / their_keys.len() as f32;
         self.nudge(&own_keys, (way.0 * pull, way.1 * pull));
         self.nudge(&their_keys, (-way.0 * back, -way.1 * back));
+    }
+
+    fn blocked_way<'a>(
+        &self,
+        ties: &'a Ties<K>,
+        own: &Hub<K>,
+        peer: &Hub<K>,
+    ) -> Option<Blocked<'a, K>> {
+        let here = self.ahead(&own.key)?;
+        let there = self.ahead(&peer.key)?;
+        let apart = (there.0 - here.0).hypot(there.1 - here.1);
+        if apart < SMALLEST_LINE {
+            return None;
+        }
+        let way = ((there.0 - here.0) / apart, (there.1 - here.1) / apart);
+        let in_the_way = self.mates_in_the_way(ties, own, here, way)?;
+        let short = in_the_way.front + EDGE_LEAD;
+        if short <= 0.0 {
+            return None;
+        }
+        Some(Blocked {
+            short,
+            way,
+            mates: in_the_way.mates,
+        })
+    }
+
+    fn crossing_of<'a>(
+        &self,
+        ties: &'a Ties<K>,
+        first: &Line<K>,
+        second: &Line<K>,
+    ) -> Option<Crossing<'a, K>> {
+        let shares_an_end = first.0 == second.0
+            || first.0 == second.1
+            || first.1 == second.0
+            || first.1 == second.1;
+        if shares_an_end {
+            return None;
+        }
+        let names = [&first.0, &first.1, &second.0, &second.1];
+        let hubs = hubs_named(ties, names)?;
+        let spots = self.spots_of(&hubs)?;
+        if !segments_cross(spots[0], spots[1], spots[2], spots[3]) {
+            return None;
+        }
+        Some(Crossing { hubs, spots })
     }
 
     fn mates_in_the_way<'a>(
