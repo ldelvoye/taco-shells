@@ -16,7 +16,7 @@ use crate::look::{FONT_FAMILY, Look, SMALL_TEXT_SIZE, TEXT_SIZE, TITLE_BAR_HEIGH
 use crate::parts::{back_button, bordered_button};
 use crate::picture_colours::{filled_in, names_colours};
 use crate::picture_place::Extent;
-use crate::picture_view::{PictureShown, picture_buttons, picture_view};
+use crate::picture_view::{PictureShown, picture_view};
 use crate::window::WindowView;
 
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
@@ -330,11 +330,7 @@ pub fn shared_view(
     look: &Look,
     cx: &mut Context<WindowView>,
 ) -> Div {
-    let mut header = header(&opened.thing, look, cx);
-    if matches!(opened.content, Content::Image(_)) {
-        let buttons = picture_buttons(look, cx);
-        header = header.child(buttons);
-    }
+    let header = header(&opened.thing, look, cx);
     let body = body(&opened.content, picture, look, cx);
     div()
         .flex()

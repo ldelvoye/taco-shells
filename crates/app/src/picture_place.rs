@@ -23,15 +23,6 @@ pub fn fit_width(picture: Extent, room: Extent) -> Place {
     kept_inside(fitted, picture, room)
 }
 
-pub fn actual_size(picture: Extent, room: Extent) -> Place {
-    let actual = Place {
-        zoom: 1.,
-        x: 0.,
-        y: 0.,
-    };
-    kept_inside(actual, picture, room)
-}
-
 pub fn scrolled(place: Place, picture: Extent, room: Extent, dx: f32, dy: f32) -> Place {
     let x = place.x + dx;
     let y = place.y + dy;
