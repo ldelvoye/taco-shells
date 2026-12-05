@@ -96,7 +96,7 @@ fn header(thing: &SharedThing, look: &Look, cx: &mut Context<WindowView>) -> Div
 
 fn body(
     content: &Content,
-    shown: &PictureShown,
+    picture_shown: &PictureShown,
     look: &Look,
     cx: &mut Context<WindowView>,
 ) -> AnyElement {
@@ -120,7 +120,7 @@ fn body(
             }
             scroll.child(column).into_any_element()
         }
-        Content::Image(picture) => picture_view(picture, shown, cx),
+        Content::Image(picture) => picture_view(picture, picture_shown, cx),
         Content::Reveal { path, reason } => {
             let place = path_line(&path.to_string_lossy());
             let why = quiet(reason, look);

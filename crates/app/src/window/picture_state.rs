@@ -120,9 +120,7 @@ impl WindowView {
     }
 
     pub(super) fn sync_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for image in self.picture.discarded.drain(..) {
-            cx.drop_image(image, Some(window));
-        }
+        self.free_discarded_renders(window, cx);
         let Some(picture) = self.opened_picture() else {
             return;
         };
@@ -133,6 +131,16 @@ impl WindowView {
         if picture.image.format != ImageFormat::Svg {
             return;
         }
+        self.keep_svg_sharp(&picture, window, cx);
+    }
+
+    fn free_discarded_renders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for image in self.picture.discarded.drain(..) {
+            cx.drop_image(image, Some(window));
+        }
+    }
+
+    fn keep_svg_sharp(&mut self, picture: &Picture, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = self.picture.place else {
             return;
         };
@@ -153,6 +161,10 @@ impl WindowView {
             self.picture.rendering = None;
             return;
         }
+        self.start_sharp_render(picture, wanted, cx);
+    }
+
+    fn start_sharp_render(&mut self, picture: &Picture, wanted: f32, cx: &mut Context<Self>) {
         let renderer = cx.svg_renderer();
         let image = picture.image.clone();
         // render_single_frame multiplies the scale it is given by SMOOTH_SVG_SCALE_FACTOR.
