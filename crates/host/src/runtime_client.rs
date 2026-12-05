@@ -42,6 +42,8 @@ const DEV_NULL: &CStr = c"/dev/null";
 const SPAWN_FLAGS: libc::c_short = (libc::POSIX_SPAWN_SETSIGMASK
     | libc::POSIX_SPAWN_SETSIGDEF
     | libc::POSIX_SPAWN_CLOEXEC_DEFAULT) as libc::c_short;
+// A runtime that is alive but never answers must not hold a hook, a setup check or quitting for ever.
+pub(crate) const RUNTIME_ANSWER_WAIT: Duration = Duration::from_secs(2);
 
 /// How long each step of a stop may take, and a send for room in the queue.
 #[derive(Clone, Copy)]
