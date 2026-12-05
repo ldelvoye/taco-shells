@@ -290,10 +290,11 @@ mod tests {
             .unwrap();
         picture.set_len(MAX_IMAGE_BYTES + 1).unwrap();
         let too_large_picture = file_content(&at("logo.PNG"), &look);
-        assert!(
-            matches!(too_large_picture, Content::Reveal { .. }),
-            "{too_large_picture:?}"
-        );
+        let refused_picture = Content::Reveal {
+            path: PathBuf::from(at("logo.PNG")),
+            reason: TOO_LARGE_IMAGE.to_string(),
+        };
+        assert_eq!(too_large_picture, refused_picture);
         let logo = image::RgbaImage::new(3, 2);
         let mut encoded = Cursor::new(Vec::new());
         logo.write_to(&mut encoded, image::ImageFormat::Png)
@@ -354,13 +355,22 @@ mod tests {
         let folder =
             std::env::temp_dir().join(format!("taco-shared-picture-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
+        // A 10 by 10 SVG, gzipped: it would draw if it were unpacked.
+        let gzipped_svg: [u8; 79] = [
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xb3, 0x29, 0x2e, 0x4b,
+            0x57, 0xa8, 0xc8, 0xcd, 0xc9, 0x2b, 0xb6, 0x55, 0xca, 0x28, 0x29, 0x29, 0xb0, 0xd2,
+            0xd7, 0x2f, 0x2f, 0x2f, 0xd7, 0x2b, 0x37, 0xd6, 0xcb, 0x2f, 0x4a, 0xd7, 0x37, 0x32,
+            0x30, 0x30, 0xd0, 0x07, 0xaa, 0x50, 0x52, 0x28, 0xcf, 0x4c, 0x29, 0xc9, 0xb0, 0x55,
+            0x32, 0x34, 0x50, 0x52, 0xc8, 0x48, 0xcd, 0x4c, 0xcf, 0x28, 0x01, 0xb3, 0xf5, 0xed,
+            0x00, 0xb8, 0xf1, 0x6a, 0x2e, 0x40, 0x00, 0x00, 0x00,
+        ];
         let cases: [(&str, &[u8]); 3] = [
             ("text.png", b"not a picture"),
             (
                 "empty.svg",
                 br#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#,
             ),
-            ("gzipped.svg", &[0x1f, 0x8b, 0x08, 0x00]),
+            ("gzipped.svg", &gzipped_svg),
         ];
         let look = Look::new(Appearance::Light);
         for (name, held) in cases {
