@@ -34,7 +34,8 @@ choose_install_dir() {
 }
 
 refuse_if_running() {
-  if pgrep -f "$install_dir/$APP_NAME/Contents/MacOS/" >/dev/null 2>&1; then
+  # -a: pgrep leaves out its own ancestors, and the app is one when this runs in one of its terminals.
+  if pgrep -a -f "$install_dir/$APP_NAME/Contents/MacOS/" >/dev/null 2>&1; then
     fail "Taco Shells is running. Quit it and run this again, or use its Update menu."
   fi
 }

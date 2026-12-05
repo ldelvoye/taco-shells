@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use taco_identity::{APP_PROGRAM, PROGRAMS_PATH, STABLE};
 
+use crate::install;
+
 const RUNNING_DEADLINE: Duration = Duration::from_secs(5);
 const RUNNING_POLL: Duration = Duration::from_millis(50);
 
@@ -89,36 +91,40 @@ fn write_stub(stubs: &Path, command: &str, body: &str) {
 
 /// `install.sh` against a zip URL, with the stubs folder first on PATH; true when it exits zero.
 fn install(install_dir: &Path, zip_url: &str, stubs: &Path) -> bool {
+    let sh = Command::new("sh");
+    run_install(sh, install_dir, zip_url, stubs)
+}
+
+/// The same, with `starter` as the parent of the script's shell. `starter` runs its arguments as a command.
+fn install_started_by(starter: &Path, install_dir: &Path, zip_url: &str, stubs: &Path) -> bool {
+    let mut started = Command::new(starter);
+    started.arg("sh");
+    run_install(started, install_dir, zip_url, stubs)
+}
+
+fn run_install(mut command: Command, install_dir: &Path, zip_url: &str, stubs: &Path) -> bool {
     let mut path = stubs.as_os_str().to_os_string();
     if let Some(inherited) = env::var_os("PATH") {
         path.push(":");
         path.push(inherited);
     }
-    let mut sh = Command::new("sh");
-    sh.arg(install_script());
-    sh.env("TACO_SHELLS_INSTALL_DIR", install_dir);
-    sh.env("TACO_SHELLS_ZIP_URL", zip_url);
-    sh.env("PATH", path);
-    sh.stdout(Stdio::null());
-    sh.stderr(Stdio::null());
-    let status = sh.status().unwrap();
+    command.arg(install_script());
+    command.env("TACO_SHELLS_INSTALL_DIR", install_dir);
+    command.env("TACO_SHELLS_ZIP_URL", zip_url);
+    command.env("PATH", path);
+    command.stdout(Stdio::null());
+    command.stderr(Stdio::null());
+    let status = command.status().unwrap();
     status.success()
 }
 
-fn is_running(pattern: &str) -> bool {
-    let mut pgrep = Command::new("pgrep");
-    pgrep.args(["-f", pattern]);
-    pgrep.stdout(Stdio::null());
-    let status = pgrep.status().unwrap();
-    status.success()
-}
-
-fn wait_until_running(pattern: &str) {
+fn wait_until_running(bundle: &Path) {
     let started = Instant::now();
-    while !is_running(pattern) {
+    while !install::is_running(bundle).unwrap() {
         assert!(
             started.elapsed() < RUNNING_DEADLINE,
-            "nothing matched {pattern}"
+            "nothing runs from {}",
+            bundle.display()
         );
         thread::sleep(RUNNING_POLL);
     }
@@ -193,13 +199,20 @@ fn it_refuses_while_the_installed_app_runs() {
     // A loop of short sleeps, so the shell carrying the bundle's path is the process that ends at the kill.
     write_stub(&programs, APP_PROGRAM, "while :; do sleep 0.1; done");
 
-    let running = Command::new(programs.join(APP_PROGRAM)).spawn().unwrap();
-    let pattern = format!("{}/", programs.display());
-    wait_until_running(&pattern);
+    let app_program = programs.join(APP_PROGRAM);
+    let running = Command::new(&app_program).spawn().unwrap();
+    wait_until_running(&bundle);
     let zip_url = format!("file://{}", zip.display());
-    let installed = install(&install_dir.path, &zip_url, &stubs.path);
+    let installed_beside_it = install(&install_dir.path, &zip_url, &stubs.path);
     end(running);
 
-    assert!(!installed);
+    // The app as the script's own parent, as when the install is typed into one of the app's terminals. The exit
+    // keeps the shell carrying the bundle's path alive while the script runs.
+    write_stub(&programs, APP_PROGRAM, "\"$@\"\nexit $?");
+    let installed_from_inside_it =
+        install_started_by(&app_program, &install_dir.path, &zip_url, &stubs.path);
+
+    assert!(!installed_beside_it);
+    assert!(!installed_from_inside_it);
     assert_eq!(marker(&install_dir.path), "old");
 }

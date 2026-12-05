@@ -91,7 +91,8 @@ pub fn put_in_place(app: &Path, installed: &Path, identity: &Identity) -> Result
 pub(crate) fn is_running(installed: &Path) -> Result<bool, String> {
     let pattern = format!("{}/{PROGRAMS_PATH}/", installed.display());
     let mut pgrep = Command::new("pgrep");
-    pgrep.args(["-f", &pattern]);
+    // -a: macOS pgrep leaves out its own ancestors, and the app is one when this runs in one of its terminals.
+    pgrep.args(["-a", "-f", &pattern]);
     let output = pgrep
         .output()
         .map_err(|error| format!("could not check whether the app runs, pgrep: {error}"))?;
@@ -121,4 +122,53 @@ fn trash_path(identity: &Identity) -> Result<PathBuf, String> {
 
 fn discard(staged: &Path) {
     let _ = fs::remove_dir_all(staged);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    use taco_identity::APP_PROGRAM;
+
+    use super::*;
+
+    const ASKED_ABOUT_VARIABLE: &str = "TACO_XTASK_TEST_ASKED_ABOUT";
+    const FOUND_RUNNING: i32 = 10;
+    const FOUND_NOTHING: i32 = 11;
+
+    // Run a second time by the stand-in app it writes, with the app's path in the environment: that run is the
+    // descendant that asks.
+    #[test]
+    fn an_app_counts_as_running_to_a_check_started_from_inside_it() {
+        if let Some(asked_about) = env::var_os(ASKED_ABOUT_VARIABLE) {
+            let running = is_running(Path::new(&asked_about)).unwrap();
+            if running {
+                std::process::exit(FOUND_RUNNING);
+            }
+            std::process::exit(FOUND_NOTHING);
+        }
+
+        let scratch_name = format!("taco-running-check-test-{}", std::process::id());
+        let scratch = env::temp_dir().join(scratch_name);
+        let installed = scratch.join("Stand In.app");
+        let programs = installed.join(PROGRAMS_PATH);
+        fs::create_dir_all(&programs).unwrap();
+        let stand_in = programs.join(APP_PROGRAM);
+        // The exit after it keeps the shell, whose command line carries the app's path, alive as the parent.
+        fs::write(&stand_in, "#!/bin/sh\n\"$@\"\nexit $?\n").unwrap();
+        let executable = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(&stand_in, executable).unwrap();
+
+        let this_test = "an_app_counts_as_running_to_a_check_started_from_inside_it";
+        let mut from_inside = Command::new(&stand_in);
+        from_inside.arg(env::current_exe().unwrap());
+        from_inside.arg(this_test);
+        from_inside.env(ASKED_ABOUT_VARIABLE, &installed);
+        from_inside.stdout(Stdio::null());
+        let status = from_inside.status().unwrap();
+        let _ = fs::remove_dir_all(&scratch);
+
+        assert_eq!(status.code(), Some(FOUND_RUNNING));
+    }
 }
