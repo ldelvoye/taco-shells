@@ -103,28 +103,7 @@ fn gestures(
     let released = cx.listener(release);
     let released_outside = cx.listener(release);
     let scrolled = cx.listener(move |view, event: &ScrollEvent, window, cx| {
-        cx.stop_propagation();
-        if !event.modifiers.platform {
-            let line_height = window.line_height();
-            let moved = event.delta.pixel_delta(line_height);
-            let dx = f32::from(moved.x);
-            let dy = f32::from(moved.y);
-            view.picture_scrolled(dx, dy, cx);
-            return;
-        }
-        let upward = match event.delta {
-            ScrollDelta::Pixels(moved) => f32::from(moved.y),
-            ScrollDelta::Lines(moved) => moved.y,
-        };
-        if upward == 0.0 {
-            return;
-        }
-        let mut factor = SCROLL_ZOOM_STEP;
-        if upward < 0.0 {
-            factor = 1.0 / SCROLL_ZOOM_STEP;
-        }
-        let at = point_within(&scrolled_room, event.position);
-        view.picture_zoomed(factor, at, cx);
+        wheel_turned(view, event, &scrolled_room, window, cx);
     });
     let pinched = cx.listener(move |view, event: &PinchEvent, _, cx| {
         let factor = 1.0 + event.delta;
@@ -137,6 +116,37 @@ fn gestures(
         .on_mouse_up_out(MouseButton::Left, released_outside)
         .on_scroll(scrolled)
         .on_pinch(pinched)
+}
+
+fn wheel_turned(
+    view: &mut WindowView,
+    event: &ScrollEvent,
+    room: &Cell<Bounds<Pixels>>,
+    window: &mut Window,
+    cx: &mut Context<WindowView>,
+) {
+    cx.stop_propagation();
+    if !event.modifiers.platform {
+        let line_height = window.line_height();
+        let moved = event.delta.pixel_delta(line_height);
+        let dx = f32::from(moved.x);
+        let dy = f32::from(moved.y);
+        view.picture_scrolled(dx, dy, cx);
+        return;
+    }
+    let upward = match event.delta {
+        ScrollDelta::Pixels(moved) => f32::from(moved.y),
+        ScrollDelta::Lines(moved) => moved.y,
+    };
+    if upward == 0.0 {
+        return;
+    }
+    let mut factor = SCROLL_ZOOM_STEP;
+    if upward < 0.0 {
+        factor = 1.0 / SCROLL_ZOOM_STEP;
+    }
+    let at = point_within(room, event.position);
+    view.picture_zoomed(factor, at, cx);
 }
 
 fn point_within(room: &Cell<Bounds<Pixels>>, position: Point<Pixels>) -> (f32, f32) {

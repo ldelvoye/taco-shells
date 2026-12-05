@@ -162,26 +162,7 @@ fn play(cx: &mut HeadlessAppContext, window: AnyWindowHandle, gesture: &Gesture)
             cx.advance_clock(REST);
             draw(cx, window)
         }
-        Gesture::Zoom(at, steps) => {
-            let mut upward = px(1.);
-            if *steps < 0 {
-                upward = px(-1.);
-            }
-            let command_held = Modifiers {
-                platform: true,
-                ..Default::default()
-            };
-            for _ in 0..steps.unsigned_abs() {
-                let turned = ScrollEvent {
-                    position: *at,
-                    delta: ScrollDelta::Pixels(point(px(0.), upward)),
-                    modifiers: command_held,
-                    ..Default::default()
-                };
-                send(cx, window, PlatformInput::Scroll(turned))?;
-            }
-            Ok(())
-        }
+        Gesture::Zoom(at, steps) => turn_wheel_with_command(cx, window, *at, *steps),
         Gesture::Pinch(at, delta) => {
             let pinched = PinchEvent {
                 position: *at,
@@ -190,17 +171,49 @@ fn play(cx: &mut HeadlessAppContext, window: AnyWindowHandle, gesture: &Gesture)
             };
             send(cx, window, PlatformInput::Pinch(pinched))
         }
-        Gesture::Theme(appearance) => {
-            let look = Look::new(*appearance);
-            cx.update_window(window, |root, _, cx| {
-                let Ok(view) = root.downcast::<WindowView>() else {
-                    return;
-                };
-                view.update(cx, |view, cx| view.set_look(look, cx));
-            })?;
-            draw(cx, window)
-        }
+        Gesture::Theme(appearance) => switch_theme(cx, window, *appearance),
     }
+}
+
+fn turn_wheel_with_command(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    at: Point<Pixels>,
+    steps: i32,
+) -> Result<()> {
+    let mut upward = px(1.);
+    if steps < 0 {
+        upward = px(-1.);
+    }
+    let command_held = Modifiers {
+        platform: true,
+        ..Default::default()
+    };
+    for _ in 0..steps.unsigned_abs() {
+        let turned = ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), upward)),
+            modifiers: command_held,
+            ..Default::default()
+        };
+        send(cx, window, PlatformInput::Scroll(turned))?;
+    }
+    Ok(())
+}
+
+fn switch_theme(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    appearance: Appearance,
+) -> Result<()> {
+    let look = Look::new(appearance);
+    cx.update_window(window, |root, _, cx| {
+        let Ok(view) = root.downcast::<WindowView>() else {
+            return;
+        };
+        view.update(cx, |view, cx| view.set_look(look, cx));
+    })?;
+    draw(cx, window)
 }
 
 fn type_key(cx: &mut HeadlessAppContext, window: AnyWindowHandle, key: &str) -> Result<()> {
