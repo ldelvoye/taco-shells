@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 use crate::{Options, Outbound, SessionKey, Storage, Workspace};
 
 mod activity;
+mod agent_map;
+mod expiry;
+mod history;
 mod lookup;
 mod save;
 mod terminals;
@@ -340,6 +343,10 @@ fn noted_in(workspace: &mut Workspace, terminal: &str, session_id: &str, text: &
     tool_used_in(workspace, terminal, session_id, payload);
 }
 
+fn noted(workspace: &mut Workspace, terminal: &str, text: &str) {
+    noted_in(workspace, terminal, SESSION, text);
+}
+
 fn shared_by_agent(workspace: &mut Workspace, input: serde_json::Value) -> Vec<Outbound> {
     let tool = format!("{}{SHARE_TOOL}", activity_tool_prefix());
     let payload = serde_json::json!({ "tool_name": tool, "tool_input": input, "cwd": "/work" });
@@ -391,6 +398,13 @@ pub(crate) fn stretch_line(entry: ActivityEntry) -> String {
         ActivityKind::MessageOut { stretch, .. } => format!("sent {} in {stretch}", entry.seq),
         other => format!("{other:?}"),
     }
+}
+
+/// Each entry of a terminal's log as a short line: "step 3 in 2", "note in 2", "note alone", "asked".
+fn stretches(workspace: &mut Workspace, terminal: &str) -> Vec<String> {
+    let entries = loaded_entries(workspace, terminal);
+    let lines = entries.into_iter().map(stretch_line);
+    lines.collect()
 }
 
 /// The texts a terminal's log shows when the window watches it, oldest first.
