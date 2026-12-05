@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use taco_agents::{activity_tool_of, is_find_tool, is_map_tool};
+use taco_agents::{activity_tool_of, is_draw_tool, is_find_tool, is_map_tool};
 
 const SUBAGENT_REASON: &str =
     "The activity panel is the main agent's; a subagent reports back to it instead.";
@@ -22,7 +22,7 @@ pub fn permission_answer(hook_input: &str) -> Option<String> {
     let tool_name = tool_value.as_str()?;
 
     // Open to subagents, unlike the panel's tools: they write nothing to the panel.
-    let is_open_tool = is_map_tool(tool_name) || is_find_tool(tool_name);
+    let is_open_tool = is_map_tool(tool_name) || is_find_tool(tool_name) || is_draw_tool(tool_name);
     if is_open_tool {
         return Some(allow_answer());
     }
@@ -100,11 +100,14 @@ mod tests {
 
         let map_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__map");
         let find_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__find");
+        let draw_tool = format!("mcp__plugin_{PLUGIN_NAME}_activity__draw");
         let open_inputs = [
             json!({"tool_name": map_tool}),
             json!({"tool_name": map_tool, "agent_id": "a1"}),
             json!({"tool_name": find_tool}),
             json!({"tool_name": find_tool, "agent_id": "a1"}),
+            json!({"tool_name": draw_tool}),
+            json!({"tool_name": draw_tool, "agent_id": "a1"}),
         ];
         for open_input in open_inputs {
             let answer = permission_answer(&open_input.to_string()).unwrap();

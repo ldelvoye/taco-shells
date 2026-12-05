@@ -237,7 +237,11 @@ impl WindowView {
 
     #[cfg(feature = "drive")]
     pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        let appearance_before = self.look.appearance;
         self.look = look;
+        if self.look.appearance != appearance_before {
+            self.retheme_opened(cx);
+        }
         self.refresh_fields(cx);
     }
 
@@ -286,6 +290,7 @@ impl WindowView {
                         view.apply(&config.settings, &palette.terminal, cx);
                     });
                 }
+                let appearance_before = self.look.appearance;
                 self.look = Look::new(config.appearance);
                 self.shown.bindings = config.bindings;
                 self.shown.default_bindings = config.default_bindings;
@@ -303,6 +308,9 @@ impl WindowView {
                 }
                 self.refresh_fields(cx);
                 self.close_stale_capture();
+                if self.look.appearance != appearance_before {
+                    self.retheme_opened(cx);
+                }
             }
             ServicesOutput::UpdateReady { version } => {
                 notices.update = Some(version);

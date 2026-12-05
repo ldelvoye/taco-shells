@@ -12,7 +12,7 @@ use taco_smoke::driver::Driver;
 
 use crate::Smoke;
 
-const PLUGIN_TOOLS: [&str; 5] = ["find", "map", "note", "now", "share"];
+const PLUGIN_TOOLS: [&str; 6] = ["draw", "find", "map", "note", "now", "share"];
 const INITIALIZE_ID: u64 = 1;
 const TOOLS_LIST_ID: u64 = 2;
 const MAP_CALL_ID: u64 = 3;
@@ -58,7 +58,7 @@ pub fn a_map_ask_reaches_the_app(smoke: &Smoke, _: &mut Driver) -> Result<(), St
     }
 }
 
-// Lists the five tools for its own app's name and none for the other's, and approves its own tool.
+// Lists its tools for its own app's name and none for the other's, and approves its own tool.
 fn is_built_for(bundle: &Path, own: &Identity, other: &Identity) -> Result<(), String> {
     let own_name = own.agent_app_name;
     let replies = mcp_replies(bundle, Some(own_name))?;

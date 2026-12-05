@@ -20,6 +20,8 @@ pub const ACTIVITY_TOOLS: [&str; 3] = [NOTE_TOOL, NOW_TOOL, SHARE_TOOL];
 pub const MAP_TOOL: &str = "map";
 /// The tool that asks the app which sessions are working on something; it writes nothing to the panel.
 pub const FIND_TOOL: &str = "find";
+/// The tool that tells an agent how to draw for the window; it writes nothing to the panel.
+pub const DRAW_TOOL: &str = "draw";
 pub const SHARE_KINDS: [&str; 5] = ["document", "image", "pull_request", "artifact", "other"];
 // A prompt or a note keeps this many characters, then CUT_MARK.
 pub(super) const MAX_WRITTEN_CHARACTERS: usize = 8_000;
@@ -147,6 +149,13 @@ pub fn is_find_tool(tool_name: &str) -> bool {
     let prefix = activity_tool_prefix();
     let rest = tool_name.strip_prefix(prefix.as_str());
     rest == Some(FIND_TOOL)
+}
+
+/// Whether a tool name is this app's draw tool.
+pub fn is_draw_tool(tool_name: &str) -> bool {
+    let prefix = activity_tool_prefix();
+    let rest = tool_name.strip_prefix(prefix.as_str());
+    rest == Some(DRAW_TOOL)
 }
 
 // A call the server refused never gets here: Claude Code sends it as PostToolUseFailure.

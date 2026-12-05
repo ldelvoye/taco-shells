@@ -21,6 +21,7 @@ fn answer_result(answer: MapAnswer) -> Value {
     let shown = match answer {
         MapAnswer::Look(look) => serde_json::to_string(&look),
         MapAnswer::Hover(hover) => serde_json::to_string(&hover),
+        MapAnswer::PictureRoom(room) => serde_json::to_string(&room),
         MapAnswer::Refused(reason) => return error_result(&reason),
     };
     match shown {
@@ -40,10 +41,33 @@ pub fn map_result(
     let Ok(ask) = parsed else {
         return error_result(USAGE);
     };
+    if ask == MapAsk::PictureRoom {
+        return error_result(USAGE);
+    }
 
     let answer = ask_map(ask);
     let Some(answer) = answer else {
         return error_result(NO_ANSWER);
     };
     answer_result(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn the_map_tool_does_not_take_the_draw_tools_ask() {
+        let asked = Cell::new(0);
+        let ask_map = |_: MapAsk| {
+            asked.set(asked.get() + 1);
+            None
+        };
+        let arguments = json!({"action": "picture_room"});
+        let result = map_result(Some(&arguments), &ask_map);
+        assert_eq!(result, error_result(USAGE));
+        assert_eq!(asked.get(), 0);
+    }
 }

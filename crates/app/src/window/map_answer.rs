@@ -46,6 +46,11 @@ impl WindowView {
         ask: MapAsk,
         cx: &mut Context<Self>,
     ) -> MapAnswer {
+        // Answered whether or not a map is drawn.
+        if ask == MapAsk::PictureRoom {
+            let room = self.picture_room_now();
+            return MapAnswer::PictureRoom(room);
+        }
         self.catch_up_map();
         if let MapAsk::Hover { target } = &ask {
             return self.hover_for_agent(target);
@@ -160,7 +165,7 @@ fn view_change(
     full_open: bool,
 ) -> Result<ViewChange, String> {
     match ask {
-        MapAsk::Look | MapAsk::Hover { .. } => Ok(ViewChange::Nothing),
+        MapAsk::Look | MapAsk::Hover { .. } | MapAsk::PictureRoom => Ok(ViewChange::Nothing),
         MapAsk::Full { open: false } => Ok(ViewChange::CloseFull),
         // Opening it again would fit it afresh and lose where the user had moved it.
         MapAsk::Full { open: true } if full_open => Ok(ViewChange::Nothing),

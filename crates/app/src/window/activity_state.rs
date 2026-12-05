@@ -13,6 +13,7 @@ use taco_services::AgentMenuAction;
 use super::WindowView;
 use crate::activity_log::ActivityLog;
 use crate::addresses::{SHARED_SCHEMES, may_open};
+use crate::look::Look;
 use crate::shared_view::{Content, OpenedThing, file_content};
 
 /// Agent Activity's log, what is unfolded in it, and the shared thing opened in the middle.
@@ -99,7 +100,8 @@ impl WindowView {
                 Content::Loading
             }
             SharedTarget::File { path } => {
-                Self::read_shared_file(&terminal, thing.id, path.clone(), cx);
+                let look = self.look.clone();
+                Self::read_shared_file(&terminal, thing.id, path.clone(), look, cx);
                 Content::Loading
             }
         };
@@ -113,13 +115,23 @@ impl WindowView {
         cx.notify();
     }
 
-    fn read_shared_file(terminal: &TerminalId, thing: u64, path: String, cx: &mut Context<Self>) {
+    fn read_shared_file(
+        terminal: &TerminalId,
+        thing: u64,
+        path: String,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) {
         let terminal = terminal.clone();
-        let reading = cx.background_spawn(async move { file_content(&path) });
+        let read_with = look.appearance;
+        let reading = cx.background_spawn(async move { file_content(&path, &look) });
         let filling = cx.spawn(async move |this, cx| {
             let content = reading.await;
             this.update(cx, |view, cx| {
-                view.fill_opened(&terminal, thing, content, cx)
+                view.fill_opened(&terminal, thing, content, cx);
+                if view.look.appearance != read_with {
+                    view.retheme_opened(cx);
+                }
             })
             .ok();
         });
