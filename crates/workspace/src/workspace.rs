@@ -14,7 +14,7 @@ use taco_rules::{
     ungroup_tab_group,
 };
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Landing};
 use crate::agent_map::{AgentMaps, Change};
 use crate::history::{History, SessionKey};
 use crate::lookup::{ReadSession, SHORT_SEARCH, Written, may_read, search, topics};
@@ -410,31 +410,7 @@ impl Workspace {
         {
             asker = Some(session_key(&session.harness, &session.session_id));
         }
-        // An open terminal places the newest session it shows, and its agent runs that one or none: an older
-        // session left in its resume list is not running.
-        let mut newest_of = BTreeMap::new();
-        let mut running = BTreeSet::new();
-        let open = self.open_terminals();
-        let histories = self.activity.histories();
-        for terminal in open {
-            let Some(history) = histories.get(&terminal) else {
-                continue;
-            };
-            let Some(newest) = history.last() else {
-                continue;
-            };
-            let is_running = match self.sessions.running_in(&terminal) {
-                Some(session) => {
-                    let running_key = session_key(&session.harness, &session.session_id);
-                    running_key == newest.session
-                }
-                None => false,
-            };
-            if is_running {
-                running.insert(newest.session.clone());
-            }
-            newest_of.insert(newest.session.clone(), terminal);
-        }
+        let (newest_of, running) = self.placed_sessions();
 
         let storage = self.options.storage.as_ref();
         let mut sessions = BTreeSet::new();
@@ -497,6 +473,35 @@ impl Workspace {
             read.push(ReadSession { found, written });
         }
         read
+    }
+
+    // An open terminal places the newest session it shows, and its agent runs that one or none: an older
+    // session left in its resume list is not running.
+    fn placed_sessions(&self) -> (BTreeMap<SessionKey, TerminalId>, BTreeSet<SessionKey>) {
+        let mut newest_of = BTreeMap::new();
+        let mut running = BTreeSet::new();
+        let open = self.open_terminals();
+        let histories = self.activity.histories();
+        for terminal in open {
+            let Some(history) = histories.get(&terminal) else {
+                continue;
+            };
+            let Some(newest) = history.last() else {
+                continue;
+            };
+            let is_running = match self.sessions.running_in(&terminal) {
+                Some(session) => {
+                    let running_key = session_key(&session.harness, &session.session_id);
+                    running_key == newest.session
+                }
+                None => false,
+            };
+            if is_running {
+                running.insert(newest.session.clone());
+            }
+            newest_of.insert(newest.session.clone(), terminal);
+        }
+        (newest_of, running)
     }
 
     fn place_of(&self, terminal: &TerminalId) -> Option<FoundPlace> {
@@ -824,15 +829,13 @@ impl Workspace {
                 self.sessions.record_start(terminal, session);
                 let session_after = self.current_session(terminal);
                 let storage = self.options.storage.as_mut();
-                self.activity.agent_started(
-                    storage,
+                let landing = Landing {
                     terminal,
-                    &key,
-                    &cwd,
-                    session_after.as_ref(),
-                    shown_before,
-                    out,
-                );
+                    session: &key,
+                    current: session_after.as_ref(),
+                };
+                self.activity
+                    .agent_started(storage, landing, &cwd, shown_before, out);
                 let mut signal = AgentSignal::Start;
                 if has_conversation {
                     signal = AgentSignal::Resume;
@@ -880,14 +883,14 @@ impl Workspace {
                     let seen = self.agent_map.read(terminal, &read, now_ms);
                     change = change.max(seen);
                     let storage = self.options.storage.as_mut();
-                    let logged = self.activity.read_into_activity(
-                        storage,
+                    let landing = Landing {
                         terminal,
-                        &key,
-                        current_session.as_ref(),
-                        read,
-                        now_ms,
-                    );
+                        session: &key,
+                        current: current_session.as_ref(),
+                    };
+                    let logged = self
+                        .activity
+                        .read_into_activity(storage, landing, read, now_ms);
                     out.extend(logged);
                 }
                 change

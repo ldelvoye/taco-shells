@@ -7,7 +7,7 @@ use taco_protocol::{
 };
 
 use crate::asking::{context_text, nudge_text};
-use crate::board::{NowLine, Seen, Sharing, TerminalBoard, merged_shared};
+use crate::board::{NowLine, Seen, SessionBoard, Sharing, merged_shared};
 use crate::history::{History, Joined, SessionKey, page_across, placed, shown_entry};
 use crate::log::{Log, PAGE, Page, line_of};
 use crate::lookup::Written;
@@ -24,12 +24,20 @@ pub(crate) const KEPT_LOG_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 #[derive(Default)]
 pub(crate) struct Activity {
     logs: BTreeMap<SessionKey, Log>,
-    boards: BTreeMap<SessionKey, TerminalBoard>,
+    boards: BTreeMap<SessionKey, SessionBoard>,
     histories: BTreeMap<TerminalId, History>,
     /// What each session's background subagents were started for, by subagent id.
     subagents: BTreeMap<SessionKey, BTreeMap<String, String>>,
     /// The terminal Agent Activity shows; it is sent each entry as it is logged.
     watched: Option<TerminalId>,
+}
+
+/// Where a hook call lands: its terminal, its session, and the session the terminal's agent is on.
+#[derive(Clone, Copy)]
+pub(crate) struct Landing<'a> {
+    pub terminal: &'a TerminalId,
+    pub session: &'a SessionKey,
+    pub current: Option<&'a SessionKey>,
 }
 
 /// What a lookup reads of one session.
@@ -42,14 +50,14 @@ pub(crate) struct SessionWriting {
 
 // A session's board is read from its state file the first time it is needed.
 fn loaded_board<'a>(
-    boards: &'a mut BTreeMap<SessionKey, TerminalBoard>,
+    boards: &'a mut BTreeMap<SessionKey, SessionBoard>,
     storage: &dyn Storage,
     session: &SessionKey,
-) -> &'a mut TerminalBoard {
+) -> &'a mut SessionBoard {
     let entry = boards.entry(session.clone());
     entry.or_insert_with(|| {
         let text = storage.read_state(session);
-        TerminalBoard::from_text(text)
+        SessionBoard::from_text(text)
     })
 }
 
@@ -83,7 +91,7 @@ fn write_log(
     storage.append_log(session, &line)
 }
 
-fn write_board(storage: &mut dyn Storage, session: &SessionKey, board: &TerminalBoard) {
+fn write_board(storage: &mut dyn Storage, session: &SessionKey, board: &SessionBoard) {
     if let Some(text) = board.text() {
         storage.write_state(session, &text);
     }
@@ -138,7 +146,12 @@ impl Activity {
         if source == StartSource::Cleared {
             self.mark_previous_cleared(storage, terminal, session, now_ms);
         }
-        self.reload_if_joined(storage, terminal, session, joined, Some(session), out);
+        let landing = Landing {
+            terminal,
+            session,
+            current: Some(session),
+        };
+        self.reload_if_joined(storage, landing, joined, out);
         let started = ActivityKind::SessionStarted { source };
         self.log_entry(storage, terminal, session, out, |log| {
             log.append(Author::App, started, now_ms)
@@ -176,7 +189,12 @@ impl Activity {
         out: &mut Vec<Outbound>,
     ) {
         let joined = self.history_of(terminal).include(session);
-        self.reload_if_joined(storage, terminal, session, joined, Some(session), out);
+        let landing = Landing {
+            terminal,
+            session,
+            current: Some(session),
+        };
+        self.reload_if_joined(storage, landing, joined, out);
         self.log_entry(storage, terminal, session, out, |log| {
             log.append(Author::App, ActivityKind::AskedForNote, now_ms)
         });
@@ -346,7 +364,7 @@ impl Activity {
             Some(board) => board,
             None => {
                 let text = storage.read_state(session);
-                stored_board = TerminalBoard::from_text(text);
+                stored_board = SessionBoard::from_text(text);
                 &stored_board
             }
         };
@@ -370,17 +388,19 @@ impl Activity {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn agent_started(
         &mut self,
         storage: &mut dyn Storage,
-        terminal: &TerminalId,
-        session: &SessionKey,
+        landing: Landing,
         cwd: &str,
-        current_session: Option<&SessionKey>,
         shown_before: Option<Board>,
         out: &mut Vec<Outbound>,
     ) {
+        let Landing {
+            terminal,
+            session,
+            current: current_session,
+        } = landing;
         let joined = self.history_of(terminal).start(session);
         self.lift_cleared_mark(storage, session);
         let board = loaded_board(&mut self.boards, storage, session);
@@ -391,22 +411,23 @@ impl Activity {
         }
         // a new session hides the last one's now line
         self.board_changed(storage, terminal, current_session, shown_before, out);
-        self.reload_if_joined(storage, terminal, session, joined, current_session, out);
+        self.reload_if_joined(storage, landing, joined, out);
     }
 
     pub(crate) fn read_into_activity(
         &mut self,
         storage: &mut dyn Storage,
-        terminal: &TerminalId,
-        session: &SessionKey,
-        current_session: Option<&SessionKey>,
+        landing: Landing,
         read: EntryRead,
         now_ms: u64,
     ) -> Vec<Outbound> {
+        let Landing {
+            terminal, session, ..
+        } = landing;
         let mut logged = Vec::new();
         let out = &mut logged;
         let joined = self.history_of(terminal).include(session);
-        self.reload_if_joined(storage, terminal, session, joined, current_session, out);
+        self.reload_if_joined(storage, landing, joined, out);
         match read {
             EntryRead::Asked { text, turn } => {
                 self.log_entry(storage, terminal, session, out, |log| {
@@ -469,9 +490,7 @@ impl Activity {
                     log.append_note(text, now_ms)
                 });
             }
-            EntryRead::Now { text } => {
-                self.set_now(storage, terminal, session, current_session, text, out)
-            }
+            EntryRead::Now { text } => self.set_now(storage, landing, text, out),
             EntryRead::Share {
                 kind,
                 title,
@@ -486,7 +505,7 @@ impl Activity {
                     body,
                     at_ms: now_ms,
                 };
-                self.share(storage, terminal, session, current_session, sharing, out);
+                self.share(storage, landing, sharing, out);
             }
             EntryRead::Found(Found::Thing {
                 kind,
@@ -501,18 +520,10 @@ impl Activity {
                     body: None,
                     at_ms: now_ms,
                 };
-                self.share(storage, terminal, session, current_session, sharing, out);
+                self.share(storage, landing, sharing, out);
             }
             EntryRead::Found(Found::PullRequest(seen)) => {
-                self.pull_request_seen(
-                    storage,
-                    terminal,
-                    session,
-                    current_session,
-                    seen,
-                    now_ms,
-                    out,
-                );
+                self.pull_request_seen(storage, landing, seen, now_ms, out);
             }
         }
         logged
@@ -556,12 +567,15 @@ impl Activity {
     fn reload_if_joined(
         &mut self,
         storage: &dyn Storage,
-        terminal: &TerminalId,
-        session: &SessionKey,
+        landing: Landing,
         joined: Joined,
-        current_session: Option<&SessionKey>,
         out: &mut Vec<Outbound>,
     ) {
+        let Landing {
+            terminal,
+            session,
+            current: current_session,
+        } = landing;
         if joined == Joined::Unchanged || self.watched.as_ref() != Some(terminal) {
             return;
         }
@@ -663,12 +677,15 @@ impl Activity {
     fn share(
         &mut self,
         storage: &mut dyn Storage,
-        terminal: &TerminalId,
-        session: &SessionKey,
-        current_session: Option<&SessionKey>,
+        landing: Landing,
         sharing: Sharing,
         out: &mut Vec<Outbound>,
     ) {
+        let Landing {
+            terminal,
+            session,
+            current: current_session,
+        } = landing;
         let shown_before = self.watched_board(storage, terminal, current_session);
         let at_ms = sharing.at_ms;
         let board = loaded_board(&mut self.boards, storage, session);
@@ -679,17 +696,19 @@ impl Activity {
     }
 
     // A pull request the agent opened joins Shared with a line in the log; one it merged or closed changes in place.
-    #[allow(clippy::too_many_arguments)]
     fn pull_request_seen(
         &mut self,
         storage: &mut dyn Storage,
-        terminal: &TerminalId,
-        session: &SessionKey,
-        current_session: Option<&SessionKey>,
+        landing: Landing,
         seen: PullRequestSeen,
         now_ms: u64,
         out: &mut Vec<Outbound>,
     ) {
+        let Landing {
+            terminal,
+            session,
+            current: current_session,
+        } = landing;
         let shown_before = self.watched_board(storage, terminal, current_session);
         let holder = self.pull_request_holder(storage, terminal, session, &seen);
         let board = loaded_board(&mut self.boards, storage, &holder);
@@ -813,12 +832,15 @@ impl Activity {
     fn set_now(
         &mut self,
         storage: &mut dyn Storage,
-        terminal: &TerminalId,
-        session: &SessionKey,
-        current_session: Option<&SessionKey>,
+        landing: Landing,
         text: String,
         out: &mut Vec<Outbound>,
     ) {
+        let Landing {
+            terminal,
+            session,
+            current: current_session,
+        } = landing;
         let shown_before = self.watched_board(storage, terminal, current_session);
         let board = loaded_board(&mut self.boards, storage, session);
         let line = NowLine {

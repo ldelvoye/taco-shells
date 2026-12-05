@@ -49,6 +49,16 @@ struct Waits {
     place: Duration,
 }
 
+/// What the hook route calls for each kind of message.
+struct Handlers<'a> {
+    resolve: &'a dyn Fn(Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>>,
+    deliver: &'a dyn Fn(HookEvent),
+    ask: &'a dyn Fn(TerminalId, Question),
+    show_map: &'a dyn Fn(Option<TerminalId>, MapQuestion),
+    find: &'a dyn Fn(Option<TerminalId>, FindQuestion),
+    activity_on: &'a dyn Fn() -> bool,
+}
+
 type Slot<T> = Mutex<Option<T>>;
 type Work = Box<dyn FnOnce() + Send>;
 type SendSettings = Arc<dyn Fn(&Config) + Send + Sync>;
@@ -224,7 +234,7 @@ fn start_writer(
 }
 
 fn asker_terminal(
-    resolve: &impl Fn(Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>>,
+    resolve: &dyn Fn(Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>>,
     pids: Vec<u32>,
     wait: Duration,
 ) -> Option<TerminalId> {
@@ -237,22 +247,12 @@ fn asker_terminal(
 }
 
 // One message at a time, each waiting for its own answer, so the workspace hears a session's start before its first state.
-#[allow(clippy::too_many_arguments)]
-fn route_hooks(
-    messages: Receiver<Routed>,
-    waits: Waits,
-    resolve: impl Fn(Vec<u32>) -> mpsc::Receiver<Option<RuntimeAnswer>>,
-    deliver: impl Fn(HookEvent),
-    ask: impl Fn(TerminalId, Question),
-    show_map: impl Fn(Option<TerminalId>, MapQuestion),
-    find: impl Fn(Option<TerminalId>, FindQuestion),
-    activity_on: impl Fn() -> bool,
-) {
+fn route_hooks(messages: Receiver<Routed>, waits: Waits, handlers: &Handlers) {
     for routed in messages {
         match routed {
             Routed::Post(message) => {
                 let pids = message.pids.clone();
-                let answered = resolve(pids);
+                let answered = (handlers.resolve)(pids);
                 let answer = answered.recv_timeout(waits.answer);
                 if let Ok(Some(RuntimeAnswer::Terminal(Some(terminal)))) = answer {
                     let event = HookEvent {
@@ -260,45 +260,45 @@ fn route_hooks(
                         pids: message.pids,
                         call: message.call,
                     };
-                    deliver(event);
+                    (handlers.deliver)(event);
                 }
             }
             Routed::Question(question) => {
                 // A shell started while Agent Activity was on still loads the plugin; once it is off, no agent is told about the panel.
-                if !activity_on() {
+                if !(handlers.activity_on)() {
                     let _ = question.reply.send(AnswerPart::Placed(false));
                     continue;
                 }
                 let pids = question.message.pids.clone();
-                let answered = resolve(pids);
+                let answered = (handlers.resolve)(pids);
                 let answer = answered.recv_timeout(waits.place);
                 if let Ok(Some(RuntimeAnswer::Terminal(Some(terminal)))) = answer {
                     let _ = question.reply.send(AnswerPart::Placed(true));
-                    ask(terminal, question);
+                    (handlers.ask)(terminal, question);
                 } else {
                     let _ = question.reply.send(AnswerPart::Placed(false));
                 }
             }
             Routed::MapAsk(question) => {
-                if !activity_on() {
+                if !(handlers.activity_on)() {
                     let refused = MapAnswer::Refused(ACTIVITY_OFF.to_string());
                     let _ = question.reply.send(refused);
                     continue;
                 }
                 // The token let the ask in; its terminal only says which box is the asker's own.
                 let pids = question.pids.clone();
-                let you = asker_terminal(&resolve, pids, waits.place);
-                show_map(you, question);
+                let you = asker_terminal(handlers.resolve, pids, waits.place);
+                (handlers.show_map)(you, question);
             }
             Routed::FindAsk(question) => {
-                if !activity_on() {
+                if !(handlers.activity_on)() {
                     let refused = FindAnswer::Refused(FIND_OFF.to_string());
                     let _ = question.reply.send(refused);
                     continue;
                 }
                 let pids = question.pids.clone();
-                let you = asker_terminal(&resolve, pids, waits.place);
-                find(you, question);
+                let you = asker_terminal(handlers.resolve, pids, waits.place);
+                (handlers.find)(you, question);
             }
         }
     }
@@ -494,19 +494,19 @@ fn start_hook_route(
     };
     let is_on = move || activity_on.load(Ordering::SeqCst);
     let route = move || {
-        route_hooks(
-            messages,
-            Waits {
-                answer: RUNTIME_ANSWER_WAIT,
-                place: taco_protocol::deadlines::QUESTION_PLACE,
-            },
-            resolve,
-            deliver,
-            ask,
-            show_map,
-            find,
-            is_on,
-        )
+        let waits = Waits {
+            answer: RUNTIME_ANSWER_WAIT,
+            place: taco_protocol::deadlines::QUESTION_PLACE,
+        };
+        let handlers = Handlers {
+            resolve: &resolve,
+            deliver: &deliver,
+            ask: &ask,
+            show_map: &show_map,
+            find: &find,
+            activity_on: &is_on,
+        };
+        route_hooks(messages, waits, &handlers)
     };
     let spawned = spawn_supervised("hook-route", ROUTE_STOPPED, window.clone(), route);
     if spawned.is_err() {
@@ -874,9 +874,9 @@ mod tests {
     use taco_settings::{Config, ConfigTexts, SettingChange, resolve_config};
 
     use super::{
-        FIND_OFF, Inner, Routed, SERVICES_PATIENCE, SendSettings, ServicesCommand, ServicesHost,
-        Slot, Waits, Work, config_callback, locked, route_hooks, serve, settled_config,
-        start_writer, stop_work, taken, with_reach,
+        FIND_OFF, Handlers, Inner, Routed, SERVICES_PATIENCE, SendSettings, ServicesCommand,
+        ServicesHost, Slot, Waits, Work, config_callback, locked, route_hooks, serve,
+        settled_config, start_writer, stop_work, taken, with_reach,
     };
     use crate::ports::{ServicesOutput, WindowOutput, WindowSender};
 
@@ -1100,16 +1100,15 @@ mod tests {
         };
 
         let route = thread::spawn(move || {
-            route_hooks(
-                messages,
-                SHORT_WAITS,
-                resolve,
-                deliver,
-                no_ask,
-                no_map,
-                no_find,
-                || true,
-            )
+            let handlers = Handlers {
+                resolve: &resolve,
+                deliver: &deliver,
+                ask: &no_ask,
+                show_map: &no_map,
+                find: &no_find,
+                activity_on: &|| true,
+            };
+            route_hooks(messages, SHORT_WAITS, &handlers)
         });
         let first_answer = first_ask.recv_timeout(WAIT).unwrap();
         let found = Some(RuntimeAnswer::Terminal(Some(terminal("terminal-a"))));
@@ -1153,16 +1152,15 @@ mod tests {
                 let mut asked = asked_in_route.lock().unwrap();
                 asked.push((terminal, question.message.pids));
             };
-            route_hooks(
-                messages,
-                SHORT_WAITS,
-                placed_unless_pid_is_12,
-                |_| {},
-                ask,
-                no_map,
-                no_find,
-                move || activity_on,
-            );
+            let handlers = Handlers {
+                resolve: &placed_unless_pid_is_12,
+                deliver: &|_| {},
+                ask: &ask,
+                show_map: &no_map,
+                find: &no_find,
+                activity_on: &move || activity_on,
+            };
+            route_hooks(messages, SHORT_WAITS, &handlers);
 
             let first = placed_replies.recv_timeout(WAIT).unwrap();
             let AnswerPart::Placed(mine) = first else {
@@ -1204,16 +1202,15 @@ mod tests {
                 let mut shown = shown_in_route.lock().unwrap();
                 shown.push(you);
             };
-            route_hooks(
-                messages,
-                SHORT_WAITS,
-                placed_unless_pid_is_12,
-                |_| {},
-                no_ask,
-                show_map,
-                no_find,
-                move || activity_on,
-            );
+            let handlers = Handlers {
+                resolve: &placed_unless_pid_is_12,
+                deliver: &|_| {},
+                ask: &no_ask,
+                show_map: &show_map,
+                find: &no_find,
+                activity_on: &move || activity_on,
+            };
+            route_hooks(messages, SHORT_WAITS, &handlers);
 
             let shown = shown.lock().unwrap().clone();
             assert_eq!(shown, expected_shown, "activity on: {activity_on}");
@@ -1254,16 +1251,15 @@ mod tests {
                 let mut found = found_in_route.lock().unwrap();
                 found.push(you);
             };
-            route_hooks(
-                messages,
-                SHORT_WAITS,
-                placed_unless_pid_is_12,
-                |_| {},
-                no_ask,
-                no_map,
-                find,
-                move || activity_on,
-            );
+            let handlers = Handlers {
+                resolve: &placed_unless_pid_is_12,
+                deliver: &|_| {},
+                ask: &no_ask,
+                show_map: &no_map,
+                find: &find,
+                activity_on: &move || activity_on,
+            };
+            route_hooks(messages, SHORT_WAITS, &handlers);
 
             let found = found.lock().unwrap().clone();
             assert_eq!(found, expected_found, "activity on: {activity_on}");
@@ -1392,16 +1388,15 @@ mod tests {
             let mut log = asked_log.lock().unwrap();
             log.push(format!("ask {}", terminal.0));
         };
-        route_hooks(
-            messages,
-            SHORT_WAITS,
-            placed_unless_pid_is_12,
-            deliver,
-            ask,
-            no_map,
-            no_find,
-            || true,
-        );
+        let handlers = Handlers {
+            resolve: &placed_unless_pid_is_12,
+            deliver: &deliver,
+            ask: &ask,
+            show_map: &no_map,
+            find: &no_find,
+            activity_on: &|| true,
+        };
+        route_hooks(messages, SHORT_WAITS, &handlers);
 
         let expected = vec!["deliver terminal-1", "ask terminal-2", "deliver terminal-3"];
         assert_eq!(*log.lock().unwrap(), expected);

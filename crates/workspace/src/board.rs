@@ -43,7 +43,7 @@ pub struct Sharing {
 
 /// What a session's state file holds, beside its log. Fields missing from the file read as empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TerminalBoard {
+pub struct SessionBoard {
     pub now: Option<NowLine>,
     /// Newest first.
     #[serde(default)]
@@ -62,29 +62,29 @@ pub struct TerminalBoard {
 struct StateFile {
     version: Option<u64>,
     #[serde(flatten)]
-    board: TerminalBoard,
+    board: SessionBoard,
 }
 
 #[derive(Serialize)]
 struct StateFileWritten<'a> {
     version: u64,
     #[serde(flatten)]
-    board: &'a TerminalBoard,
+    board: &'a SessionBoard,
 }
 
-impl TerminalBoard {
+impl SessionBoard {
     /// The board a state file holds; an unreadable file, or one a newer build wrote, is an empty board.
-    pub fn from_text(text: Option<String>) -> TerminalBoard {
+    pub fn from_text(text: Option<String>) -> SessionBoard {
         let Some(text) = text else {
-            return TerminalBoard::default();
+            return SessionBoard::default();
         };
         let parsed: Result<StateFile, _> = serde_json::from_str(&text);
         let Ok(file) = parsed else {
-            return TerminalBoard::default();
+            return SessionBoard::default();
         };
         let written_by_another_build = file.version.is_some_and(|version| version != STATE_VERSION);
         if written_by_another_build {
-            return TerminalBoard::default();
+            return SessionBoard::default();
         }
         file.board
     }
@@ -221,7 +221,7 @@ impl TerminalBoard {
 }
 
 /// One Shared list for a terminal's sessions: each thing renumbered under its slot, newest first, one per link, file or pull request, at most `KEPT_THINGS`.
-pub fn merged_shared(boards: &[(&TerminalBoard, u32)]) -> Vec<SharedThing> {
+pub fn merged_shared(boards: &[(&SessionBoard, u32)]) -> Vec<SharedThing> {
     let mut next = vec![0; boards.len()];
     let mut merged: Vec<SharedThing> = Vec::new();
     while merged.len() < KEPT_THINGS {
@@ -244,7 +244,7 @@ pub fn merged_shared(boards: &[(&TerminalBoard, u32)]) -> Vec<SharedThing> {
     merged
 }
 
-fn newest_next(boards: &[(&TerminalBoard, u32)], next: &[usize]) -> Option<usize> {
+fn newest_next(boards: &[(&SessionBoard, u32)], next: &[usize]) -> Option<usize> {
     let mut newest: Option<(usize, u64)> = None;
     for (index, (board, _)) in boards.iter().enumerate() {
         let Some(kept) = board.shared.get(next[index]) else {
@@ -339,29 +339,29 @@ mod tests {
 
     #[test]
     fn a_state_file_this_build_wrote_reads_back_whole_and_one_from_a_newer_build_reads_as_empty() {
-        let board = TerminalBoard::from_text(Some(STORED_STATE.into()));
+        let board = SessionBoard::from_text(Some(STORED_STATE.into()));
         assert_eq!(board.text().as_deref(), Some(STORED_STATE));
         for state in ["Open", "Closed"] {
             let stored = STORED_STATE.replace("Draft", state);
-            let read = TerminalBoard::from_text(Some(stored.clone()));
+            let read = SessionBoard::from_text(Some(stored.clone()));
             assert_eq!(read.text(), Some(stored), "{state}");
         }
         let before_versions = STORED_STATE.replace(r#""version":1,"#, "");
-        let read = TerminalBoard::from_text(Some(before_versions));
+        let read = SessionBoard::from_text(Some(before_versions));
         assert_eq!(read, board, "a file from before versions");
         let newer = STORED_STATE.replace(r#""version":1"#, r#""version":2"#);
         assert_eq!(
-            TerminalBoard::from_text(Some(newer)),
-            TerminalBoard::default()
+            SessionBoard::from_text(Some(newer)),
+            SessionBoard::default()
         );
     }
 
     #[test]
     fn shared_keeps_its_newest_things_and_a_file_without_them_reads_as_none() {
-        let earlier = TerminalBoard::from_text(Some(r#"{"now":null}"#.into()));
+        let earlier = SessionBoard::from_text(Some(r#"{"now":null}"#.into()));
         assert!(earlier.shared.is_empty(), "a state file from before Shared");
 
-        let mut board = TerminalBoard::default();
+        let mut board = SessionBoard::default();
         for index in 0..=KEPT_THINGS {
             board.share(text_sharing(index.to_string()));
         }
@@ -388,10 +388,10 @@ mod tests {
             sharing.at_ms = at_ms;
             sharing
         };
-        let mut a = TerminalBoard::default();
+        let mut a = SessionBoard::default();
         a.share(sharing("Link", Some(link()), 10));
         let earlier_finding = a.share(sharing("Finding", None, 20));
-        let mut b = TerminalBoard::default();
+        let mut b = SessionBoard::default();
         b.share(sharing("Link", Some(link()), 30));
         let later_finding = b.share(sharing("Finding", None, 40));
 
@@ -418,11 +418,11 @@ mod tests {
             state: taco_protocol::PrState::Open,
             checked_ms: None,
         };
-        let titles = |board: &TerminalBoard| {
+        let titles = |board: &SessionBoard| {
             let things = board.shared.iter().map(|kept| kept.thing.title.clone());
             things.collect::<Vec<_>>()
         };
-        let mut board = TerminalBoard::default();
+        let mut board = SessionBoard::default();
         let mut share = |title: &str, target: SharedTarget| {
             let mut sharing = text_sharing(title.to_string());
             sharing.target = Some(target);
@@ -457,7 +457,7 @@ mod tests {
             kind: "Pull request".into(),
             title: format!("#{number}"),
         };
-        let states = |board: &TerminalBoard| {
+        let states = |board: &SessionBoard| {
             let things = board
                 .shared
                 .iter()
@@ -474,7 +474,7 @@ mod tests {
         };
         let ours = "https://github.com/o/r/pull/7";
         let theirs = "https://github.com/x/y/pull/7";
-        let mut board = TerminalBoard::default();
+        let mut board = SessionBoard::default();
         let added = board.pull_request_seen(seen(Some(ours), 7, Some(PrState::Open)), 10);
         assert!(matches!(added, Seen::Added(_)));
         let merged_alone = board.pull_request_seen(seen(None, 7, Some(PrState::Merged)), 20);
