@@ -1,7 +1,7 @@
 use taco_protocol::WorkspaceRequest;
 
 use super::*;
-use crate::activity::expiry::KEPT_LOG_MS;
+use crate::activity::KEPT_LOG_MS;
 use crate::workspace::SWEEP_EVERY_MS;
 
 #[test]

@@ -195,10 +195,11 @@ fn serve(listener: &TcpListener, stopping: &AtomicBool, serving: &Serving) {
     }
 }
 
+// None for a request that goes no further: its refusal is already written, unless the connection died first.
 fn admitted_head(
     stream: &mut TcpStream,
     head_bytes: &[u8],
-    leftover_len: usize,
+    leftover: &[u8],
     deadline: Instant,
 ) -> Option<Head> {
     let Some(head) = parse_head(head_bytes) else {
@@ -213,7 +214,7 @@ fn admitted_head(
 
     // A browser sends Origin on every cross-origin POST and curl never does, and only our scripts and promote call this port.
     if head.has_origin {
-        let drained = drain_body(stream, leftover_len, head.content_length, deadline);
+        let drained = drain_body(stream, leftover.len(), head.content_length, deadline);
         if drained {
             write_response(stream, 403, None);
         }
@@ -222,6 +223,7 @@ fn admitted_head(
     Some(head)
 }
 
+// The request's body, or none as for `admitted_head`.
 fn capped_body(
     stream: &mut TcpStream,
     head: &Head,
@@ -248,7 +250,13 @@ fn capped_body(
     read_body(stream, leftover, head.content_length, deadline)
 }
 
-fn route(mut stream: TcpStream, head: &Head, body: &[u8], answer_by: Instant, serving: &Serving) {
+fn dispatch(
+    mut stream: TcpStream,
+    head: &Head,
+    body: &[u8],
+    answer_by: Instant,
+    serving: &Serving,
+) {
     let token = serving.token.as_str();
     let on_event = &serving.on_event;
     let sent_token = head.token.as_deref();
@@ -285,7 +293,7 @@ fn handle(mut stream: TcpStream, deadline: Instant, serving: &Serving) {
         return;
     };
     let answer_by = Instant::now() + serving.answer_window;
-    let admitted = admitted_head(&mut stream, &head_bytes, leftover.len(), deadline);
+    let admitted = admitted_head(&mut stream, &head_bytes, &leftover, deadline);
     let Some(head) = admitted else {
         return;
     };
@@ -299,7 +307,7 @@ fn handle(mut stream: TcpStream, deadline: Instant, serving: &Serving) {
     let Some(body) = capped_body(&mut stream, &head, leftover, deadline) else {
         return;
     };
-    route(stream, &head, &body, answer_by, serving);
+    dispatch(stream, &head, &body, answer_by, serving);
 }
 
 #[cfg(test)]

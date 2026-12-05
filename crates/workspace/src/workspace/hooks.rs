@@ -71,8 +71,6 @@ impl Workspace {
         out: &mut Vec<Outbound>,
     ) -> Change {
         let key = session_key(&session.harness, &session.session_id);
-        let harness = session.harness.clone();
-        let session_id = session.session_id.clone();
         let cwd = session.cwd.clone();
         let session_before = self.current_session(terminal);
         let storage = self.options.storage.as_ref();
@@ -93,8 +91,8 @@ impl Workspace {
         if has_conversation {
             signal = AgentSignal::Resume;
         }
-        self.signal(terminal, &harness, &session_id, signal, now_ms);
-        let replaced = session_before.is_some_and(|before| before.session_id != session_id);
+        self.signal(terminal, &key.harness, &key.session_id, signal, now_ms);
+        let replaced = session_before.is_some_and(|before| before.session_id != key.session_id);
         if !replaced {
             return Change::None;
         }

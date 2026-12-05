@@ -152,6 +152,7 @@ fn context_work(answered: mpsc::Receiver<Option<String>>, reply: mpsc::Sender<An
     })
 }
 
+// None with the notes switch off: the stop is answered here, and the workspace is not asked.
 fn stop_work(
     notes_on: bool,
     reply: mpsc::Sender<AnswerPart>,

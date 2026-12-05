@@ -4,12 +4,9 @@ use std::collections::BTreeSet;
 
 use taco_protocol::TerminalId;
 
-use super::Activity;
+use super::{Activity, KEPT_LOG_MS};
 use crate::history::SessionKey;
 use crate::storage::Storage;
-
-/// How long a session's log is kept after its last write.
-pub(crate) const KEPT_LOG_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 fn delete_expired(
     storage: &mut dyn Storage,

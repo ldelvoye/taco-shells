@@ -1,4 +1,4 @@
-//! What a lookup reads of a session: its prompts, notes, current-task line and shared things.
+//! What a lookup searches of a session: its prompts, notes, current-task line and shared things, read from its log and board.
 
 use std::collections::BTreeSet;
 
