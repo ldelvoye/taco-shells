@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use taco_agents::{Harness, harness_of};
 use taco_protocol::{Arrangement, Panels, TabGroupId, TerminalId};
 
-use crate::history::{History, SessionKey, Shown};
+use crate::history::{History, MAX_SLOT, SessionKey, Shown};
 use crate::sessions::{AgentSession, AgentSessions};
 use crate::storage::Storage;
 
@@ -244,6 +244,9 @@ fn shown_from(value: &Value) -> Option<Shown> {
     let session_id = string_in(record, "sessionId")?;
     let slot_number = record.get("slot")?.as_u64()?;
     let slot = u32::try_from(slot_number).ok()?;
+    if slot > MAX_SLOT {
+        return None;
+    }
     if !harness.is_session_id(&session_id) {
         return None;
     }
@@ -400,6 +403,17 @@ mod tests {
             read.rows[0].history.len(),
             1,
             "a history entry whose id is not a session id is left out"
+        );
+
+        let slot_too_large = STORED_SAVE.replace(
+            r#""sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":0"#,
+            r#""sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":4294967295"#,
+        );
+        let read = read_saved(&slot_too_large).unwrap();
+        assert_eq!(
+            read.rows[0].history.len(),
+            1,
+            "a history entry whose slot is too large is left out"
         );
 
         let on_the_right = STORED_SAVE.replace("Bottom", "Right");
