@@ -1,7 +1,8 @@
 use std::f32::consts::{PI, TAU};
 
-use super::{Hub, Layout, SMALLEST_LINE, Ties, keys_of};
-use crate::agent_map::geometry::{arc_half_width, arc_of};
+use super::ties::keys_of;
+use super::{Hub, Layout, SMALLEST_LINE, Ties};
+use crate::agent_map::geometry::{Point, arc_half_width, arc_of};
 
 // The numbers here were tuned by counting faults on random maps, not derived.
 // Along the ring, the least room between the nearest dots of two batches.
@@ -65,11 +66,19 @@ impl<K: Ord + Clone> Layout<K> {
     }
 
     fn spokes_around(&self, hub: &Hub<K>, ties: &Ties<K>) -> Vec<Spoke<K>> {
-        let mut spokes = Vec::new();
         let Some(centre) = self.ahead(&hub.key) else {
-            return spokes;
+            return Vec::new();
         };
+        let mut spokes = self.arc_spokes(hub, centre);
+        let line_spokes = self.line_spokes(hub, ties, centre);
+        spokes.extend(line_spokes);
 
+        spokes.sort_by(|a, b| a.angle.total_cmp(&b.angle));
+        spokes
+    }
+
+    fn arc_spokes(&self, hub: &Hub<K>, centre: Point) -> Vec<Spoke<K>> {
+        let mut spokes = Vec::new();
         for fan in &hub.fans {
             let Some(anchor) = self.ahead(&fan.key) else {
                 continue;
@@ -86,7 +95,11 @@ impl<K: Ord + Clone> Layout<K> {
                 region: hub.region,
             });
         }
+        spokes
+    }
 
+    fn line_spokes(&self, hub: &Hub<K>, ties: &Ties<K>, centre: Point) -> Vec<Spoke<K>> {
+        let mut spokes = Vec::new();
         for (first, second) in &ties.lines {
             let far_key = if *first == hub.key {
                 second
@@ -129,8 +142,6 @@ impl<K: Ord + Clone> Layout<K> {
                 region: far.region,
             });
         }
-
-        spokes.sort_by(|a, b| a.angle.total_cmp(&b.angle));
         spokes
     }
 
@@ -230,5 +241,79 @@ fn floor_between<K>(low: &Spoke<K>, high: &Spoke<K>) -> f32 {
             LINE_CLEARANCE / radius
         }
         (Kind::Line, Kind::Line) => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{hub, spring, wanted};
+    use super::super::{Fan, Layout, Ties};
+    use crate::agent_map::geometry::{
+        arc_angles, arc_of, arc_point, distance_between, nearest_on_segment,
+    };
+
+    #[test]
+    fn two_dashed_lines_that_start_on_top_of_each_other_part() {
+        let bodies = [
+            wanted("hub", 90.0, -1500.0, None),
+            wanted("near", 90.0, -1500.0, None),
+            wanted("far", 90.0, -1500.0, None),
+        ];
+        let springs = vec![spring("hub", "near", 280.0), spring("hub", "far", 280.0)];
+        let ties = Ties {
+            hubs: vec![hub("hub", 0, 0.0), hub("near", 1, 0.0), hub("far", 2, 0.0)],
+            lines: vec![("hub", "near"), ("hub", "far")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties);
+        layout.put(&"hub", 0.0, 0.0);
+        layout.put(&"near", 200.0, 0.0);
+        layout.put(&"far", 400.0, 0.0);
+        layout.settle(1000);
+
+        let (hx, hy) = layout.position(&"hub").unwrap();
+        let angle_to = |key: &'static str| {
+            let (x, y) = layout.position(&key).unwrap();
+            (y - hy).atan2(x - hx)
+        };
+        let turn = (angle_to("near") - angle_to("far")).abs();
+        let between = turn.min(std::f32::consts::TAU - turn);
+        assert!(between > 1.0, "the lines ended {between} radians apart");
+    }
+
+    #[test]
+    fn an_arc_that_starts_on_a_dashed_line_turns_off_it() {
+        let bodies = [
+            wanted("hub", 90.0, -1500.0, None),
+            wanted("peer", 90.0, -1500.0, None),
+            wanted("batch", 41.0, -380.0, Some("hub")),
+        ];
+        let springs = vec![spring("hub", "peer", 280.0), spring("hub", "batch", 107.0)];
+        let mut with_fan = hub("hub", 0, 0.0);
+        with_fan.fans = vec![Fan {
+            key: "batch",
+            count: 3,
+        }];
+        let ties = Ties {
+            hubs: vec![with_fan, hub("peer", 1, 0.0)],
+            lines: vec![("hub", "peer")],
+        };
+        let mut layout = Layout::new();
+        layout.sync(&bodies, springs, ties);
+        layout.put(&"hub", 0.0, 0.0);
+        layout.put(&"peer", 280.0, 0.0);
+        layout.put(&"batch", 107.0, 0.0);
+        layout.settle(1000);
+
+        let hub_at = layout.position(&"hub").unwrap();
+        let peer_at = layout.position(&"peer").unwrap();
+        let batch_at = layout.position(&"batch").unwrap();
+        let arc = arc_of(hub_at, batch_at, 88.0);
+        for angle in arc_angles(&arc, 3) {
+            let dot = arc_point(hub_at, &arc, angle);
+            let on_line = nearest_on_segment(hub_at, peer_at, dot);
+            let off = distance_between(on_line, dot);
+            assert!(off >= 45.0, "a dot ended {off} from the dashed line");
+        }
     }
 }
