@@ -60,10 +60,11 @@ pub const RESOURCES_PATH: &str = "Contents/Resources";
 pub const INFO_PLIST_PATH: &str = "Contents/Info.plist";
 pub const UPDATE_HELPER_PATH: &str = "Contents/Resources/update-helper.sh";
 
-/// The public keys a release's signature may be made with, as `ssh-ed25519 AAAA… comment` lines. Two at most, so a
-/// new key can be brought in by a release the old one signed.
+/// The public keys a release's signature may be made with, as `ssh-ed25519 AAAA… comment` lines: the main key, then
+/// a spare whose private half is kept off the laptop.
 pub const RELEASE_KEYS: &[&str] = &[
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAVX3dNSITcCxYYJrR/VyyQRxZ8nqjZvJGJddvrMFYkf taco-shells release",
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4ApObWXZWW/8fLRLbJFnbFRPNE1VNA++yj2L5k4dKZ taco-shells release spare",
 ];
 /// The `ssh-keygen -Y` namespace and signer identity a release is signed under.
 pub const RELEASE_SIGNING_NAMESPACE: &str = "taco-shells-release";

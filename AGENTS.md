@@ -213,7 +213,7 @@ Work lands through a pull request against `main`, rebase-merged so each commit k
 
 **"Which release is stable" is a GitHub flag, not a file.** A prerelease is excluded from Latest and from `/releases/latest`, so that endpoint is the stable download link: `install.sh` reads it, and so does the app's updater.
 
-**Signing keys rotate through `RELEASE_KEYS`**, which holds at most two. A new key comes in with a release signed by the old one that carries both; the next release is signed with the new one. A lost key means every user reinstalls through `install.sh`.
+**Signing keys rotate through `RELEASE_KEYS`**, which holds the main key, kept in `~/.config/taco-shells-release/`, and a spare, whose private half is kept off this laptop under its own passphrase. A new key comes in with a release that carries it, signed by a key the installs already accept; the release after it can be signed with the new one. If the main key is lost, promote with `--key=<the spare>`, then bring in a new spare the same way. Only if both are lost does every user reinstall through `install.sh`.
 
 ## Moving the pins
 

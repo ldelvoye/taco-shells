@@ -32,7 +32,7 @@ Releases marked as pre-releases are points in the project's history rather than 
 
 ## Updates
 
-The app checks for a new release every six hours and downloads it in the background. When it's ready, a "Restart to update" button and an Update menu appear, and nothing changes until you choose to restart. Every update must carry a valid signature from the release key. If one doesn't, it's refused, nothing is installed, and the app says so once for that version.
+The app checks for a new release every six hours and downloads it in the background. When it's ready, a "Restart to update" button and an Update menu appear, and nothing changes until you choose to restart. Every update must carry a valid signature from one of the release keys. If one doesn't, it's refused, nothing is installed, and the app says so once for that version.
 
 ## Agent Activity
 
