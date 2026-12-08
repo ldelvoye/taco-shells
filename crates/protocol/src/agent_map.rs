@@ -16,7 +16,7 @@ pub const RECENT_STEPS: usize = 8;
 pub struct AgentMap {
     pub agents: Vec<MapAgent>,
     pub talks: Vec<MapTalk>,
-    /// Each terminal's tick count.
+    /// Each terminal's tick count: one per prompt, newly opened batch of subagents, or message to or from another agent.
     #[serde(default)]
     pub ticks: BTreeMap<TerminalId, u64>,
 }
@@ -80,7 +80,7 @@ pub struct MapMessage {
     /// The terminal's tick count right after its half of this message; none until that half arrives.
     #[serde(default)]
     pub terminal_tick: Option<u64>,
-    /// The peer's tick count right after its half of this message; none until that half arrives, always none for an outside peer.
+    /// The peer's tick count right after its half of this message; none until that half arrives or for an outside peer.
     #[serde(default)]
     pub peer_tick: Option<u64>,
 }

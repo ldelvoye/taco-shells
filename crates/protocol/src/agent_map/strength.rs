@@ -5,24 +5,28 @@ use crate::ids::TerminalId;
 pub const GONE_AT: f32 = 0.125;
 /// The most strength a talk line can hold.
 pub const TALK_CAP: f32 = 3.0;
-const SUBAGENT_HALVINGS_PER_TICK: f32 = 0.75;
-const MESSAGE_HALF_LIFE_TICKS: f32 = 3.0;
+// GONE_AT is three halvings of a fresh line's 1.
+const HALVINGS_TO_GONE: f32 = 3.0;
+const SUBAGENT_GONE_AFTER_TICKS: f32 = 4.0;
+const MESSAGE_GONE_AFTER_TICKS: f32 = 9.0;
 
 /// Whether a line of this strength has left the map.
 pub fn is_gone(strength: f32) -> bool {
     strength <= GONE_AT
 }
 
-fn aged(ticks: Option<u64>, stamp: Option<u64>, later_stamped: u64) -> Option<u64> {
+/// 1 faded over `ticks` of aging, reaching `GONE_AT` at `gone_after`.
+fn faded(ticks: u64, gone_after: f32) -> f32 {
+    let halvings = HALVINGS_TO_GONE * ticks as f32 / gone_after;
+    (-halvings).exp2()
+}
+
+/// The ticks an end has taken since its stamp, leaving out the ones that were this talk's own later messages.
+fn aged(ticks: Option<u64>, stamp: Option<u64>, own_later_messages: u64) -> Option<u64> {
     let ticks = ticks?;
     let stamp = stamp?;
     let since = ticks.saturating_sub(stamp);
-    Some(since.saturating_sub(later_stamped))
-}
-
-fn message_strength(age: u64) -> f32 {
-    let exponent = age as f32 / MESSAGE_HALF_LIFE_TICKS;
-    (-exponent).exp2()
+    Some(since.saturating_sub(own_later_messages))
 }
 
 impl AgentMap {
@@ -34,7 +38,7 @@ impl AgentMap {
 }
 
 impl MapSubagent {
-    /// 1 while running; once finished, halving every 4/3 of its terminal's ticks (`ticks`) since.
+    /// 1 while running; once finished, fading to gone over 4 of its terminal's ticks.
     pub fn strength(&self, ticks: u64) -> f32 {
         if self.running {
             return 1.0;
@@ -43,38 +47,37 @@ impl MapSubagent {
             return 1.0;
         };
         let since = ticks.saturating_sub(finished);
-        let exponent = since as f32 * SUBAGENT_HALVINGS_PER_TICK;
-        (-exponent).exp2()
+        faded(since, SUBAGENT_GONE_AFTER_TICKS)
     }
 }
 
 impl MapTalk {
-    /// The sum of its messages' strengths, each halving every 3 ticks of its older end, up to `TALK_CAP`.
+    /// The sum of its messages, each fading to gone over 9 ticks of whichever end has aged it more, capped at `TALK_CAP`.
     pub fn strength(&self, map: &AgentMap) -> f32 {
         let terminal_ticks = Some(map.ticks_of(&self.terminal));
         let peer_ticks = match &self.peer {
             MapPeer::Terminal(peer) => Some(map.ticks_of(peer)),
             MapPeer::Outside(_) => None,
         };
-        let mut later_terminal = 0;
-        let mut later_peer = 0;
+        let mut terminal_later_messages = 0;
+        let mut peer_later_messages = 0;
         let mut total = 0.0;
         for message in self.messages.iter().rev() {
             let age = oldest_age(
                 message,
                 terminal_ticks,
                 peer_ticks,
-                later_terminal,
-                later_peer,
+                terminal_later_messages,
+                peer_later_messages,
             );
             if let Some(age) = age {
-                total += message_strength(age);
+                total += faded(age, MESSAGE_GONE_AFTER_TICKS);
             }
             if message.terminal_tick.is_some() {
-                later_terminal += 1;
+                terminal_later_messages += 1;
             }
             if message.peer_tick.is_some() {
-                later_peer += 1;
+                peer_later_messages += 1;
             }
         }
         total.min(TALK_CAP)
@@ -85,11 +88,15 @@ fn oldest_age(
     message: &MapMessage,
     terminal_ticks: Option<u64>,
     peer_ticks: Option<u64>,
-    later_terminal: u64,
-    later_peer: u64,
+    terminal_later_messages: u64,
+    peer_later_messages: u64,
 ) -> Option<u64> {
-    let terminal_age = aged(terminal_ticks, message.terminal_tick, later_terminal);
-    let peer_age = aged(peer_ticks, message.peer_tick, later_peer);
+    let terminal_age = aged(
+        terminal_ticks,
+        message.terminal_tick,
+        terminal_later_messages,
+    );
+    let peer_age = aged(peer_ticks, message.peer_tick, peer_later_messages);
     let ages = [terminal_age, peer_age];
     ages.into_iter().flatten().max()
 }

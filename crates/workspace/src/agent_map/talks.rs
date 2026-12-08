@@ -38,7 +38,7 @@ pub(super) struct Moment {
     pub(super) now_ms: u64,
 }
 
-/// A half of a message just read: the key its text is matched by, its text and summary, when it arrived, and the terminal that reported it.
+/// One half of a message as just read, from the terminal whose hook reported it.
 struct Arrival<'a> {
     key: String,
     text: &'a str,
@@ -77,8 +77,8 @@ struct Remembered {
 /// Every talk on the map, and what places and pairs the next half of a message.
 #[derive(Default)]
 pub(super) struct Talks {
-    /// The talks as the map shows them.
-    shown: Vec<MapTalk>,
+    /// Every talk, faded or not.
+    talks: Vec<MapTalk>,
     /// The terminal each learned address and name belongs to.
     labels: BTreeMap<String, TerminalId>,
     /// Outside agents' addresses with their names, oldest first.
@@ -245,18 +245,18 @@ impl Remembered {
 impl Talks {
     pub(super) fn from_saved(talks: Vec<MapTalk>) -> Talks {
         Talks {
-            shown: talks,
+            talks,
             ..Talks::default()
         }
     }
 
     pub(super) fn stored(&self) -> Vec<MapTalk> {
-        self.shown.clone()
+        self.talks.clone()
     }
 
     pub(super) fn terminals(&self) -> BTreeSet<TerminalId> {
         let mut terminals = BTreeSet::new();
-        for talk in &self.shown {
+        for talk in &self.talks {
             terminals.insert(talk.terminal.clone());
             if let MapPeer::Terminal(peer) = &talk.peer {
                 terminals.insert(peer.clone());
@@ -337,10 +337,10 @@ impl Talks {
     }
 
     pub(super) fn forget(&mut self, terminal: &TerminalId) -> bool {
-        let before = self.shown.len();
-        self.shown
+        let before = self.talks.len();
+        self.talks
             .retain(|talk| !mentions(&talk.terminal, &talk.peer, terminal));
-        let removed = self.shown.len() != before;
+        let removed = self.talks.len() != before;
         self.labels.retain(|_, known| known != terminal);
         self.pids.retain(|_, known| known != terminal);
         self.waiting
@@ -505,7 +505,7 @@ impl Talks {
         let Some(index) = self.talk_index(&paired.terminal, &paired.peer) else {
             return Change::None;
         };
-        let talk = &mut self.shown[index];
+        let talk = &mut self.talks[index];
         let found = talk
             .messages
             .iter_mut()
@@ -527,7 +527,7 @@ impl Talks {
         let Some(index) = self.talk_index(&paired.terminal, &paired.peer) else {
             return Change::None;
         };
-        let messages = &mut self.shown[index].messages;
+        let messages = &mut self.talks[index].messages;
         let found = messages
             .iter_mut()
             .find(|message| **message == paired.entry);
@@ -556,7 +556,7 @@ impl Talks {
         self.outside_names.drain(..excess);
         let by_address = MapPeer::Outside(address.to_string());
         let owners: Vec<TerminalId> = self
-            .shown
+            .talks
             .iter()
             .filter(|talk| talk.peer == by_address)
             .map(|talk| talk.terminal.clone())
@@ -572,7 +572,7 @@ impl Talks {
         let Some(index) = self.talk_index(owner, &old_peer) else {
             return;
         };
-        let moved = self.shown.remove(index);
+        let moved = self.talks.remove(index);
         for waiting in &mut self.waiting {
             if waiting.is_on(owner, &old_peer) {
                 waiting.peer = new_peer.clone();
@@ -609,7 +609,7 @@ impl Talks {
     fn join_every_outside(&mut self, label: &str, terminal: &TerminalId) -> bool {
         let peer = MapPeer::Outside(label.to_string());
         let owners: Vec<TerminalId> = self
-            .shown
+            .talks
             .iter()
             .filter(|talk| talk.peer == peer && talk.terminal != *terminal)
             .map(|talk| talk.terminal.clone())
@@ -628,7 +628,7 @@ impl Talks {
         let Some(index) = self.talk_index(owner, &peer) else {
             return false;
         };
-        let moved = self.shown.remove(index);
+        let moved = self.talks.remove(index);
         let place = between(owner, other);
         let mut messages = moved.messages;
         for message in &mut messages {
@@ -689,7 +689,7 @@ impl Talks {
 
     fn cap_outside(&mut self, terminal: &TerminalId) {
         let outside_talks: Vec<(usize, Option<u64>)> = self
-            .shown
+            .talks
             .iter()
             .enumerate()
             .filter(|(_, talk)| talk.terminal == *terminal)
@@ -703,7 +703,7 @@ impl Talks {
         let Some((index, _)) = quietest else {
             return;
         };
-        let dropped = self.shown.remove(*index);
+        let dropped = self.talks.remove(*index);
         self.waiting
             .retain(|waiting| !waiting.is_on(&dropped.terminal, &dropped.peer));
         let MapPeer::Outside(label) = &dropped.peer else {
@@ -715,14 +715,14 @@ impl Talks {
 
     fn take_entry(&mut self, waiting: &Waiting) -> Option<MapMessage> {
         let index = self.talk_index(&waiting.terminal, &waiting.peer)?;
-        let messages = &mut self.shown[index].messages;
+        let messages = &mut self.talks[index].messages;
         let position = messages
             .iter()
             .position(|message| *message == waiting.entry)?;
         let message = messages.remove(position);
         let emptied = messages.is_empty();
         if emptied {
-            self.shown.remove(index);
+            self.talks.remove(index);
         }
         Some(message)
     }
@@ -735,21 +735,21 @@ impl Talks {
     }
 
     fn talk_index(&self, terminal: &TerminalId, peer: &MapPeer) -> Option<usize> {
-        self.shown
+        self.talks
             .iter()
             .position(|talk| talk.terminal == *terminal && talk.peer == *peer)
     }
 
     fn talk_mut(&mut self, terminal: TerminalId, peer: MapPeer) -> &mut MapTalk {
         if let Some(index) = self.talk_index(&terminal, &peer) {
-            return &mut self.shown[index];
+            return &mut self.talks[index];
         }
-        self.shown.push(MapTalk {
+        self.talks.push(MapTalk {
             terminal,
             peer,
             messages: Vec::new(),
         });
-        let last = self.shown.len() - 1;
-        &mut self.shown[last]
+        let last = self.talks.len() - 1;
+        &mut self.talks[last]
     }
 }

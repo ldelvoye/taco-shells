@@ -150,7 +150,7 @@ impl From<BoxKey> for BodyKey {
     }
 }
 
-/// How dark a line of this strength is drawn: faint as it nears gone, full at `full_at`.
+/// How dark a line of this strength is drawn: 0 at `GONE_AT`, full at `full_at` (1 for a subagent, `TALK_CAP` for a talk).
 pub(crate) fn alpha_of(strength: f32, full_at: f32) -> f32 {
     let fade = (strength - GONE_AT) / (PALE_FROM - GONE_AT);
     let fade = fade.clamp(0.0, 1.0);
