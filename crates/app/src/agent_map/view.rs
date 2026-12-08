@@ -265,6 +265,10 @@ fn placed(centre: (f32, f32), width: f32, height: f32) -> Div {
         .h(px(height))
 }
 
+fn pill_opacity(badge: &SceneBadge) -> f32 {
+    badge.alpha.max(PILL_LEAST_ALPHA)
+}
+
 fn part_id(input: &MapInput, part: &str, name: &str) -> String {
     let base = input.place.element_id();
     format!("{base}-{part}-{name}")
@@ -369,6 +373,7 @@ fn dot_element(
         state = RowState::Working;
     }
     let mark = sized_state_mark(Some(state), MARK_SIZE * zoom, look);
+    let faded_mark = div().flex().opacity(dot.alpha).child(mark);
     let size = DOT_SIZE * zoom;
     let name = format!("{}-{}", dot.terminal.0, dot.id);
     let id = part_id(input, "dot", &name);
@@ -389,9 +394,9 @@ fn dot_element(
         .rounded_full()
         .border_1()
         .border_color(border.opacity(dot.alpha))
-        .bg(ground.opacity(dot.alpha))
+        .bg(ground)
         .cursor_pointer()
-        .child(mark)
+        .child(faded_mark)
         .on_click(narrow);
     let scene = input.scene.clone();
     let map = input.map.clone();
@@ -409,7 +414,7 @@ fn count_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
     let size = BADGE_SIZE * zoom;
     let number = badge.talk.to_string();
     let id = part_id(input, "talk", &number);
-    let opacity = badge.alpha.max(PILL_LEAST_ALPHA);
+    let opacity = pill_opacity(badge);
     placed(centre, size, size)
         .id(id)
         .flex()
@@ -418,7 +423,7 @@ fn count_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
         .rounded_full()
         .border_1()
         .border_color(look.secondary_text.opacity(opacity))
-        .bg(look.panels.opacity(opacity))
+        .bg(look.panels)
         .text_size(px(BADGE_TEXT_SIZE * zoom))
         .text_color(look.secondary_text.opacity(opacity))
         .child(badge.count.to_string())
@@ -430,7 +435,7 @@ fn digest_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
     let id = part_id(input, "talk", &number);
     let text = cut(&badge.digest, DIGEST_CHARACTERS);
     let scale = input.camera.zoom.clamp(DIGEST_SMALLEST_SCALE, 1.0);
-    let opacity = badge.alpha.max(PILL_LEAST_ALPHA);
+    let opacity = pill_opacity(badge);
     div()
         .id(id)
         .flex()
@@ -440,7 +445,7 @@ fn digest_element(badge: &SceneBadge, input: &MapInput) -> Stateful<Div> {
         .rounded(px(DIGEST_RADIUS * scale))
         .border_1()
         .border_color(look.hairline.opacity(opacity))
-        .bg(look.panels.opacity(opacity))
+        .bg(look.panels)
         .whitespace_nowrap()
         .text_size(px(DIGEST_TEXT_SIZE * scale))
         .text_color(look.secondary_text.opacity(opacity))

@@ -186,6 +186,7 @@ fn read_stored(text: &str) -> Option<AgentMap> {
     serde_json::from_value(map).ok()
 }
 
+/// The subagents not yet gone, with every caller above one of them, so no shown line loses its caller's end.
 fn shown_ids(subagents: &[MapSubagent], ticks: u64) -> BTreeSet<String> {
     let mut shown = BTreeSet::new();
     let mut parents = BTreeMap::new();
@@ -276,7 +277,7 @@ impl TerminalAgents {
         self.subagents.push(subagent);
     }
 
-    fn batch_in(&mut self, caller: &Option<String>, now_ms: u64) -> (u32, bool) {
+    fn join_or_open_batch(&mut self, caller: &Option<String>, now_ms: u64) -> (u32, bool) {
         let (batch, opened) = self.batches.batch_for(caller, now_ms);
         if opened {
             self.ticks += 1;
@@ -295,7 +296,7 @@ impl TerminalAgents {
     }
 
     fn called(&mut self, mut call: QueuedCall, now_ms: u64) -> Change {
-        let (batch, opened) = self.batch_in(&call.caller, now_ms);
+        let (batch, opened) = self.join_or_open_batch(&call.caller, now_ms);
         call.batch = batch;
         let kinds = self.waiting_kinds();
         let picked = pick_by_kind(&kinds, call.kind.as_deref());
@@ -321,7 +322,7 @@ impl TerminalAgents {
             let call = self.calls.remove(position);
             apply_call(&mut subagent, call);
         } else {
-            let (batch, _) = self.batch_in(&None, now_ms);
+            let (batch, _) = self.join_or_open_batch(&None, now_ms);
             subagent.batch = batch;
             self.waiting.push(agent.to_string());
         }
@@ -367,7 +368,7 @@ impl TerminalAgents {
         if let Some(call) = queued {
             apply_call(&mut subagent, call);
         } else {
-            let (batch, _) = self.batch_in(&None, now_ms);
+            let (batch, _) = self.join_or_open_batch(&None, now_ms);
             subagent.batch = batch;
         }
         let finished = naming.finished;
@@ -446,16 +447,23 @@ impl AgentMaps {
         let Some(map) = read_stored(text) else {
             return AgentMaps::default();
         };
+        let AgentMap {
+            agents,
+            talks,
+            ticks,
+        } = map;
         let mut terminals = BTreeMap::new();
-        for agent in &map.agents {
-            let counted = map.ticks_of(&agent.terminal);
-            let subagents = agent.subagents.clone();
-            terminals.insert(agent.terminal.clone(), restored(subagents, counted));
+        for agent in agents {
+            let found = ticks.get(&agent.terminal);
+            let counted = found.copied().unwrap_or(0);
+            terminals.insert(agent.terminal, restored(agent.subagents, counted));
         }
-        let AgentMap { talks, ticks, .. } = map;
         for (terminal, counted) in ticks {
-            let held: &mut TerminalAgents = terminals.entry(terminal).or_default();
-            held.ticks = counted;
+            let talks_only = || TerminalAgents {
+                ticks: counted,
+                ..TerminalAgents::default()
+            };
+            terminals.entry(terminal).or_insert_with(talks_only);
         }
         AgentMaps {
             terminals,
@@ -469,9 +477,9 @@ impl AgentMaps {
             EntryRead::MessageIn {
                 from, pid, text, ..
             } => {
-                let moment = self.moment(terminal, now_ms);
-                let moved = self.talks.message_in(terminal, from, *pid, text, moment);
-                moved.max(Change::Shaped)
+                let moment = self.tick_for_message(terminal, now_ms);
+                self.talks.message_in(terminal, from, *pid, text, moment);
+                Change::Shaped
             }
             EntryRead::MessageOut {
                 to,
@@ -484,11 +492,10 @@ impl AgentMaps {
                     return Change::None;
                 }
                 let summary = summary.as_deref();
-                let moment = self.moment(terminal, now_ms);
-                let moved = self
-                    .talks
+                let moment = self.tick_for_message(terminal, now_ms);
+                self.talks
                     .message_out(terminal, to, *pid, text, summary, moment);
-                moved.max(Change::Shaped)
+                Change::Shaped
             }
             _ => self.read_subagents(terminal, read, now_ms),
         }
@@ -563,7 +570,7 @@ impl AgentMaps {
         }
     }
 
-    /// The map as it is stored, `{"version":3,"map":...}`; none when it cannot be written out.
+    /// The whole map as it is stored, faded lines included; none when it cannot be written out.
     pub(crate) fn saved_text(&self) -> Option<String> {
         let stored = Stored {
             version: MAP_VERSION,
@@ -594,7 +601,7 @@ impl AgentMaps {
         }
     }
 
-    fn moment(&mut self, terminal: &TerminalId, now_ms: u64) -> Moment {
+    fn tick_for_message(&mut self, terminal: &TerminalId, now_ms: u64) -> Moment {
         let agents = self.terminals.entry(terminal.clone()).or_default();
         agents.ticks += 1;
         Moment {
