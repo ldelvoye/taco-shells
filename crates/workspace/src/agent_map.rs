@@ -1433,12 +1433,15 @@ mod tests {
     fn a_parent_stays_while_a_subagent_it_called_is_shown() {
         let mut maps = AgentMaps::default();
         let t1 = terminal("t1");
-        maps.read(&t1, &named("p", None, Some("parent"), true), 0);
-        maps.read(&t1, &called("c1", Some("p"), None, "child"), 5_000);
-        maps.read(&t1, &began("c", None), 5_100);
+        maps.read(&t1, &named("g", None, Some("grandparent"), true), 0);
+        maps.read(&t1, &called("c1", Some("g"), None, "parent"), 5_000);
+        maps.read(&t1, &began("p", None), 5_100);
+        maps.read(&t1, &called("c2", Some("p"), None, "child"), 10_000);
+        maps.read(&t1, &began("c", None), 10_100);
+        maps.read(&t1, &ended("p", None), 10_200);
 
         prompt(&mut maps, "t1", 6);
-        assert_eq!(shown_subagents(&maps), ["p", "c"]);
+        assert_eq!(shown_subagents(&maps), ["g", "p", "c"]);
 
         maps.read(&t1, &ended("c", None), 6_000);
         prompt(&mut maps, "t1", 4);
@@ -1476,6 +1479,23 @@ mod tests {
         heard.read(&t1, &received(peer(Some("stranger"), None), "ping"), 0);
         prompt(&mut heard, "t1", 9);
         assert!(heard.shown().talks.is_empty());
+    }
+
+    #[test]
+    fn a_talk_moved_onto_a_terminal_keeps_each_tick_on_its_own_end() {
+        let mut maps = AgentMaps::default();
+        let t1 = terminal("t1");
+        let t2 = terminal("t2");
+        maps.seen(&t1, &[11], 0);
+        maps.seen(&t2, &[22], 0);
+        prompt(&mut maps, "t2", 2);
+
+        maps.read(&t2, &sent(peer(Some("code-a"), None), "ready?"), 100);
+        maps.read(&t1, &received_from("code-b", 22, "ready?"), 150);
+
+        let talk = talk_of(&maps, "t1", MapPeer::Terminal(t2));
+        assert_eq!(talk.messages[0].terminal_tick, Some(1), "t1's receipt");
+        assert_eq!(talk.messages[0].peer_tick, Some(3), "t2's send");
     }
 
     #[test]
