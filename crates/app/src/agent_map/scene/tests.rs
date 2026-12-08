@@ -815,5 +815,9 @@ fn a_line_is_drawn_as_dark_as_it_is_strong() {
 
     assert_eq!(fresh_scene.badges[0].alpha, 1.0);
     assert!(fresh_scene.badges[1].alpha < 1.0);
-    assert_eq!(alpha_of(GONE_AT, 1.0), 0.0, "nothing left to see as it goes");
+    assert_eq!(
+        alpha_of(GONE_AT, 1.0),
+        0.0,
+        "nothing left to see as it goes"
+    );
 }
