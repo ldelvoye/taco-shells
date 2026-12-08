@@ -745,6 +745,7 @@ mod tests {
                 report: None,
                 started_ms: 0,
                 stopped_ms: None,
+                finished_tick: None,
             });
         }
         AgentMap {
@@ -753,6 +754,7 @@ mod tests {
                 subagents: held,
             }],
             talks: Vec::new(),
+            ..AgentMap::default()
         }
     }
 

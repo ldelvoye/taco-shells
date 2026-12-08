@@ -280,6 +280,7 @@ mod tests {
                 peer: MapPeer::Terminal(terminal("t2")),
                 messages: Vec::new(),
             }],
+            ..AgentMap::default()
         };
 
         let at_one = viewed(1.0);

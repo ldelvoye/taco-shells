@@ -261,6 +261,8 @@ mod tests {
             from_terminal: true,
             text: text.to_string(),
             summary: None,
+            terminal_tick: None,
+            peer_tick: None,
         }
     }
 

@@ -151,6 +151,8 @@ mod tests {
             from_terminal: newest_from_terminal,
             text: "hi".to_string(),
             summary: None,
+            terminal_tick: None,
+            peer_tick: None,
         };
         MapTalk {
             terminal: terminal(own),
@@ -163,6 +165,7 @@ mod tests {
         AgentMap {
             agents: Vec::<MapAgent>::new(),
             talks,
+            ..AgentMap::default()
         }
     }
 

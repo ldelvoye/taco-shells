@@ -33,12 +33,19 @@ enum Half {
     Receipt,
 }
 
-/// A half of a message just read: the key its text is matched by, its text and summary, and when it arrived.
+pub(super) struct Moment {
+    pub(super) tick: u64,
+    pub(super) now_ms: u64,
+}
+
+/// A half of a message just read: the key its text is matched by, its text and summary, when it arrived, and the terminal that reported it.
 struct Arrival<'a> {
     key: String,
     text: &'a str,
     summary: Option<&'a str>,
     at_ms: u64,
+    tick: u64,
+    reporter: &'a TerminalId,
 }
 
 /// A talk, and whether its `terminal` sent the message in hand; between two terminals, `terminal` is the smaller id.
@@ -111,14 +118,33 @@ fn cut_text(text: &str) -> String {
     format!("{kept}{CUT_MARK}")
 }
 
-fn new_message(from_terminal: bool, arrival: &Arrival) -> MapMessage {
+fn stamp(message: &mut MapMessage, talk_terminal: &TerminalId, arrival: &Arrival) {
+    if *talk_terminal == *arrival.reporter {
+        message.terminal_tick = Some(arrival.tick);
+    } else {
+        message.peer_tick = Some(arrival.tick);
+    }
+}
+
+fn new_message(place: &Place, arrival: &Arrival) -> MapMessage {
     let text = cut_text(arrival.text);
     let summary = arrival.summary.map(str::to_string);
-    MapMessage {
+    let mut message = MapMessage {
         at_ms: arrival.at_ms,
-        from_terminal,
+        from_terminal: place.from_terminal,
         text,
         summary,
+        terminal_tick: None,
+        peer_tick: None,
+    };
+    stamp(&mut message, &place.terminal, arrival);
+    message
+}
+
+fn reoriented(message: &mut MapMessage, owner_is_first: bool) {
+    message.from_terminal = sent_by_first(message.from_terminal, owner_is_first);
+    if !owner_is_first {
+        std::mem::swap(&mut message.terminal_tick, &mut message.peer_tick);
     }
 }
 
@@ -224,7 +250,7 @@ impl Talks {
         }
     }
 
-    pub(super) fn shown(&self) -> Vec<MapTalk> {
+    pub(super) fn stored(&self) -> Vec<MapTalk> {
         self.shown.clone()
     }
 
@@ -260,15 +286,17 @@ impl Talks {
         receiver_pid: Option<u32>,
         text: &str,
         summary: Option<&str>,
-        now_ms: u64,
+        moment: Moment,
     ) -> Change {
-        self.expire(now_ms);
+        self.expire(moment.now_ms);
         let key = match_key(text);
         let arrival = Arrival {
             key,
             text,
             summary,
-            at_ms: now_ms,
+            at_ms: moment.now_ms,
+            tick: moment.tick,
+            reporter: sender,
         };
         let Some(receiver) = self.receiver_of(to, receiver_pid) else {
             return self.send_unplaced(sender, to, receiver_pid, &arrival);
@@ -285,15 +313,17 @@ impl Talks {
         from: &Peer,
         sender_pid: Option<u32>,
         text: &str,
-        now_ms: u64,
+        moment: Moment,
     ) -> Change {
-        self.expire(now_ms);
+        self.expire(moment.now_ms);
         let key = match_key(text);
         let arrival = Arrival {
             key,
             text,
             summary: None,
-            at_ms: now_ms,
+            at_ms: moment.now_ms,
+            tick: moment.tick,
+            reporter: receiver,
         };
         let Some(sender) = self.terminal_of(sender_pid) else {
             return self.receive_from_outside(receiver, from, sender_pid, &arrival);
@@ -431,8 +461,8 @@ impl Talks {
             .iter()
             .position(|waiting| waiting.pairs_with(&place, Half::Send, &arrival.key));
         if let Some(index) = oldest_send {
-            self.waiting.remove(index);
-            return Change::None;
+            let paired = self.waiting.remove(index);
+            return self.stamp_paired(&paired, arrival);
         }
         let sent_to_a_name = self
             .waiting
@@ -440,7 +470,7 @@ impl Talks {
             .position(|waiting| waiting.is_unplaced_by_name(sender, &arrival.key));
         if let Some(index) = sent_to_a_name {
             let claimed = self.waiting.remove(index);
-            self.move_between(&claimed, receiver);
+            self.move_between(&claimed, receiver, arrival);
             return Change::Shaped;
         }
         self.add_entry(place, arrival, Half::Receipt, false);
@@ -487,17 +517,34 @@ impl Talks {
         entry.text = cut_text(arrival.text);
         entry.summary = arrival.summary.map(str::to_string);
         entry.at_ms = entry.at_ms.min(arrival.at_ms);
+        stamp(entry, &paired.terminal, arrival);
         let changed = *entry != before;
         talk.messages.sort_by_key(|message| message.at_ms);
         shaped_if(changed)
     }
 
-    fn move_between(&mut self, claimed: &Waiting, receiver: &TerminalId) {
+    fn stamp_paired(&mut self, paired: &Waiting, arrival: &Arrival) -> Change {
+        let Some(index) = self.talk_index(&paired.terminal, &paired.peer) else {
+            return Change::None;
+        };
+        let messages = &mut self.shown[index].messages;
+        let found = messages
+            .iter_mut()
+            .find(|message| **message == paired.entry);
+        let Some(entry) = found else {
+            return Change::None;
+        };
+        stamp(entry, &paired.terminal, arrival);
+        Change::Shaped
+    }
+
+    fn move_between(&mut self, claimed: &Waiting, receiver: &TerminalId, arrival: &Arrival) {
         let Some(mut message) = self.take_entry(claimed) else {
             return;
         };
         let place = between(&claimed.terminal, receiver);
-        message.from_terminal = sent_by_first(message.from_terminal, place.from_terminal);
+        reoriented(&mut message, place.from_terminal);
+        stamp(&mut message, &place.terminal, arrival);
         self.push_sorted(place.terminal, place.peer, vec![message]);
     }
 
@@ -585,7 +632,7 @@ impl Talks {
         let place = between(owner, other);
         let mut messages = moved.messages;
         for message in &mut messages {
-            message.from_terminal = sent_by_first(message.from_terminal, place.from_terminal);
+            reoriented(message, place.from_terminal);
         }
         for waiting in &mut self.waiting {
             if !waiting.is_on(owner, &peer) {
@@ -593,8 +640,7 @@ impl Talks {
             }
             waiting.terminal = place.terminal.clone();
             waiting.peer = place.peer.clone();
-            waiting.entry.from_terminal =
-                sent_by_first(waiting.entry.from_terminal, place.from_terminal);
+            reoriented(&mut waiting.entry, place.from_terminal);
         }
         self.remembered
             .retain(|remembered| !remembered.is_for(owner, label));
@@ -621,7 +667,7 @@ impl Talks {
     }
 
     fn add_entry(&mut self, place: Place, arrival: &Arrival, added_by: Half, by_name: bool) {
-        let entry = new_message(place.from_terminal, arrival);
+        let entry = new_message(&place, arrival);
         let talk = self.talk_mut(place.terminal.clone(), place.peer.clone());
         talk.messages.push(entry.clone());
         trim(talk);
