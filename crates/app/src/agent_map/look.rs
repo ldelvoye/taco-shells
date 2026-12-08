@@ -240,6 +240,7 @@ mod tests {
             running: true,
             label: "label".to_string(),
             label_on_left: false,
+            alpha: 1.0,
         }
     }
 
@@ -270,6 +271,7 @@ mod tests {
                 count: 3,
                 digest: "hello there".to_string(),
                 talk: 0,
+                alpha: 1.0,
             }],
             ..Scene::default()
         };

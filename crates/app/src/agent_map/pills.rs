@@ -78,6 +78,7 @@ mod tests {
             count: 2,
             digest: "Backoff is right, mock the clock".to_string(),
             talk: 0,
+            alpha: 1.0,
         }
     }
 

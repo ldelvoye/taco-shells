@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use taco_protocol::{
-    AgentMap, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TabGroupId, TerminalId,
+    AgentMap, GONE_AT, MapAgent, MapMessage, MapPeer, MapSubagent, MapTalk, RowState, TALK_CAP,
+    TabGroupId, TerminalId,
 };
 
 use super::geometry::{Point, arc_angles, arc_of, arc_point};
@@ -22,6 +23,8 @@ pub(super) const MIN_ARC_RADIUS: f32 = 88.0;
 pub(crate) const UNNAMED_SUBAGENT: &str = "subagent";
 const DIGEST_WORDS: usize = 6;
 pub(crate) const CUT_MARK: &str = "…";
+const PALE_FROM: f32 = 0.4;
+const FAINTEST: f32 = 0.15;
 
 type BatchId = (Option<String>, u32);
 
@@ -85,6 +88,8 @@ pub(crate) struct SceneDot {
     pub(crate) running: bool,
     pub(crate) label: String,
     pub(crate) label_on_left: bool,
+    /// How dark the dot is drawn, from 0 to 1.
+    pub(crate) alpha: f32,
 }
 
 /// What a line on the map joins.
@@ -108,6 +113,8 @@ pub(crate) struct SceneLine {
     pub(crate) to: Point,
     pub(crate) dashed: bool,
     pub(crate) link: Link,
+    /// How dark the line is drawn, from 0 to 1.
+    pub(crate) alpha: f32,
 }
 
 /// The message count of a talk, at the middle of its line.
@@ -120,6 +127,8 @@ pub(crate) struct SceneBadge {
     pub(crate) digest: String,
     /// The talk's index in the map.
     pub(crate) talk: usize,
+    /// How dark the talk's line is drawn, from 0 to 1.
+    pub(crate) alpha: f32,
 }
 
 /// Everything the map draws, in world coordinates.
@@ -139,6 +148,14 @@ impl From<BoxKey> for BodyKey {
             BoxKey::Outside(label) => BodyKey::Outside(label),
         }
     }
+}
+
+/// How dark a line of this strength is drawn: faint as it nears gone, full at `full_at`.
+pub(crate) fn alpha_of(strength: f32, full_at: f32) -> f32 {
+    let fade = (strength - GONE_AT) / (PALE_FROM - GONE_AT);
+    let fade = fade.clamp(0.0, 1.0);
+    let level = strength.min(full_at) / full_at;
+    fade * (FAINTEST + (1.0 - FAINTEST) * level)
 }
 
 /// A box's drawn width, estimated from its name.
@@ -284,7 +301,15 @@ fn dots_in(map: &AgentMap, boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<
             let Some(anchor) = layout.position(&batch_key(&agent.terminal, &id)) else {
                 continue;
             };
-            dots.extend(arc_dots(&agent.terminal, &members, hub, anchor, least));
+            let ticks = map.ticks_of(&agent.terminal);
+            dots.extend(arc_dots(
+                &agent.terminal,
+                &members,
+                ticks,
+                hub,
+                anchor,
+                least,
+            ));
         }
     }
     dots
@@ -293,6 +318,7 @@ fn dots_in(map: &AgentMap, boxes: &[AgentBox], layout: &Layout<BodyKey>) -> Vec<
 fn arc_dots(
     terminal: &TerminalId,
     members: &[&MapSubagent],
+    ticks: u64,
     hub: Point,
     anchor: Point,
     least: f32,
@@ -307,6 +333,7 @@ fn arc_dots(
             Some(description) => description.clone(),
             None => UNNAMED_SUBAGENT.to_string(),
         };
+        let strength = member.strength(ticks);
         dots.push(SceneDot {
             terminal: terminal.clone(),
             id: member.id.clone(),
@@ -315,6 +342,7 @@ fn arc_dots(
             running: member.running,
             label,
             label_on_left: angle.cos() < 0.0,
+            alpha: alpha_of(strength, 1.0),
         });
     }
     dots
@@ -331,10 +359,12 @@ fn solid_lines(map: &AgentMap, dots: &[SceneDot], layout: &Layout<BodyKey>) -> V
         let Some(hub) = layout.position(&BodyKey::Agent(agent.terminal.clone())) else {
             continue;
         };
+        let ticks = map.ticks_of(&agent.terminal);
         for subagent in &agent.subagents {
             let Some(to) = places.get(&(&agent.terminal, subagent.id.as_str())) else {
                 continue;
             };
+            let strength = subagent.strength(ticks);
             let mut from = hub;
             if let Some(parent) = &subagent.parent
                 && let Some(parent_place) = places.get(&(&agent.terminal, parent.as_str()))
@@ -350,6 +380,7 @@ fn solid_lines(map: &AgentMap, dots: &[SceneDot], layout: &Layout<BodyKey>) -> V
                     id: subagent.id.clone(),
                     parent: subagent.parent.clone(),
                 },
+                alpha: alpha_of(strength, 1.0),
             });
         }
     }
@@ -414,11 +445,13 @@ fn talk_links(
         let Some(to) = layout.position(&peer_key) else {
             continue;
         };
+        let alpha = alpha_of(talk.strength(map), TALK_CAP);
         lines.push(SceneLine {
             from,
             to,
             dashed: true,
             link: Link::Talk(index),
+            alpha,
         });
         let newest = talk.messages.last();
         let mut digest = String::new();
@@ -432,6 +465,7 @@ fn talk_links(
             count: talk.messages.len(),
             digest,
             talk: index,
+            alpha,
         });
     }
     (lines, badges)
