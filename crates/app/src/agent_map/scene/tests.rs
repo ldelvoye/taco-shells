@@ -34,6 +34,7 @@ fn sub(id: &str, parent: Option<&str>, batch: u32) -> MapSubagent {
         report: None,
         started_ms: 0,
         stopped_ms: None,
+        finished_tick: None,
     }
 }
 
@@ -43,6 +44,8 @@ fn talk(from: &str, peer: MapPeer, messages: usize) -> MapTalk {
         from_terminal: true,
         text: "hi".to_string(),
         summary: None,
+        terminal_tick: None,
+        peer_tick: None,
     };
     MapTalk {
         terminal: terminal(from),
@@ -91,6 +94,7 @@ fn a_batch_sits_in_one_short_arc_around_its_agent() {
             subagents,
         }],
         talks: Vec::new(),
+        ..AgentMap::default()
     };
     let scene = settled(&map, &[agent_box("t1")]);
     let centre = (scene.boxes[0].x, scene.boxes[0].y);
@@ -147,6 +151,7 @@ fn only_agents_with_a_box_are_drawn_and_talks_join_their_two_ends() {
             talk("t1", MapPeer::Outside("code-x".to_string()), 3),
             talk("t9", MapPeer::Terminal(terminal("t2")), 1),
         ],
+        ..AgentMap::default()
     };
     let boxes = [agent_box("t1"), agent_box("t2")];
 
@@ -216,6 +221,7 @@ fn a_line_says_which_subagent_or_talk_it_joins() {
             talk("t1", MapPeer::Terminal(terminal("t2")), 1),
             talk("t2", MapPeer::Outside("code-x".to_string()), 1),
         ],
+        ..AgentMap::default()
     };
     let scene = settled(&map, &[agent_box("t1"), agent_box("t2")]);
 
@@ -280,6 +286,7 @@ fn a_dots_label_faces_away_from_its_agent_and_a_nested_batch_sits_farther_out() 
             subagents: vec![sub("top", None, 0), sub("nested", Some("top"), 1)],
         }],
         talks: Vec::new(),
+        ..AgentMap::default()
     };
     let scene = settled(&map, &[agent_box("t1")]);
     let centre = (scene.boxes[0].x, scene.boxes[0].y);
@@ -307,6 +314,7 @@ fn a_crowded_agent_has_room_for_every_dot() {
             subagents,
         }],
         talks: Vec::new(),
+        ..AgentMap::default()
     };
     let scene = settled(&map, &[agent_box("t1")]);
     for dot in &scene.dots {
@@ -357,6 +365,7 @@ fn grouped_agents_get_springs_sized_by_their_boxes_and_a_region_per_group() {
             subagents: vec![sub("s1", None, 0)],
         }],
         talks: Vec::new(),
+        ..AgentMap::default()
     };
 
     let bodies = bodies_for(&map, &boxes);
@@ -421,6 +430,7 @@ fn an_outside_agent_ends_clear_of_the_region_of_the_agent_it_talks_to() {
     let map = AgentMap {
         agents: Vec::new(),
         talks: vec![talk("t1", MapPeer::Outside("visitor".to_string()), 1)],
+        ..AgentMap::default()
     };
     let scene = settled(&map, &[first, second]);
     let visitor = scene
@@ -503,7 +513,12 @@ fn random_map(seed: u32) -> (AgentMap, Vec<AgentBox>) {
         let peer = MapPeer::Terminal(boxes[to].terminal.clone());
         talks.push(talk(&boxes[from].name, peer, 1));
     }
-    (AgentMap { agents, talks }, boxes)
+    let map = AgentMap {
+        agents,
+        talks,
+        ..AgentMap::default()
+    };
+    (map, boxes)
 }
 
 #[test]
@@ -639,6 +654,7 @@ fn a_group_restored_at_once_untangles_from_lines_added_later_in_every_order() {
             let mut map = AgentMap {
                 agents: vec![batch_of_three("wide"), batch_of_three("mid")],
                 talks,
+                ..AgentMap::default()
             };
             let mut layout = Layout::new();
             settle_with(&mut layout, &map, &boxes);
@@ -682,6 +698,7 @@ fn two_busy_agents_that_talk_keep_their_rings_apart() {
     let map = AgentMap {
         agents: vec![busy("t1"), busy("t2")],
         talks: vec![talk("t1", MapPeer::Terminal(terminal("t2")), 1)],
+        ..AgentMap::default()
     };
     let scene = settled(&map, &[agent_box("t1"), agent_box("t2")]);
 
@@ -714,6 +731,8 @@ fn a_talks_digest_is_its_newest_summary_or_its_opening_words() {
         from_terminal: true,
         text: text.to_string(),
         summary: summary.map(str::to_string),
+        terminal_tick: None,
+        peer_tick: None,
     };
     let summed_up = message(
         "Can you check the retry change before I push it?",
@@ -735,6 +754,7 @@ fn a_talks_digest_is_its_newest_summary_or_its_opening_words() {
             peer: MapPeer::Terminal(terminal("t2")),
             messages: vec![summed_up, short],
         }],
+        ..AgentMap::default()
     };
     let scene = settled(&map, &[agent_box("t1"), agent_box("t2")]);
     assert_eq!(scene.badges[0].digest, "Rebased onto main, thanks");

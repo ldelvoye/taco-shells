@@ -1,7 +1,13 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::activity::Step;
 use crate::ids::TerminalId;
+
+pub use self::strength::{GONE_AT, TALK_CAP, is_gone};
+
+mod strength;
 
 pub const RECENT_STEPS: usize = 8;
 
@@ -10,6 +16,9 @@ pub const RECENT_STEPS: usize = 8;
 pub struct AgentMap {
     pub agents: Vec<MapAgent>,
     pub talks: Vec<MapTalk>,
+    /// Each terminal's tick count.
+    #[serde(default)]
+    pub ticks: BTreeMap<TerminalId, u64>,
 }
 
 /// One terminal's agent and its subagents, in start order.
@@ -37,6 +46,9 @@ pub struct MapSubagent {
     pub report: Option<String>,
     pub started_ms: u64,
     pub stopped_ms: Option<u64>,
+    /// The terminal's tick count when it stopped; none while it runs.
+    #[serde(default)]
+    pub finished_tick: Option<u64>,
 }
 
 /// The other end of a talk: a terminal in this window, or an agent outside it by its label.
@@ -65,4 +77,10 @@ pub struct MapMessage {
     pub text: String,
     /// The sender's few words on what the message is about.
     pub summary: Option<String>,
+    /// The terminal's tick count right after its half of this message; none until that half arrives.
+    #[serde(default)]
+    pub terminal_tick: Option<u64>,
+    /// The peer's tick count right after its half of this message; none until that half arrives, always none for an outside peer.
+    #[serde(default)]
+    pub peer_tick: Option<u64>,
 }

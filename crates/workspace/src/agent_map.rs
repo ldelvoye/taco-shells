@@ -3,9 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde_json::Value;
 use taco_agents::{EntryRead, StepContext};
-use taco_protocol::{AgentMap, MapAgent, MapSubagent, Peer, RECENT_STEPS, Step, TerminalId};
+use taco_protocol::{
+    AgentMap, MapAgent, MapSubagent, MapTalk, Peer, RECENT_STEPS, Step, TerminalId, is_gone,
+};
 
-use self::talks::Talks;
+use self::talks::{Moment, Talks};
 
 mod talks;
 
@@ -14,9 +16,7 @@ const BATCH_WINDOW_MS: u64 = 2_000;
 // A terminal keeps this many subagents, the oldest stopped ones going first.
 const KEPT_SUBAGENTS: usize = 200;
 // The version a map is saved under and read back by.
-const MAP_VERSION: u32 = 2;
-// Version 1 tied a message to its terminals by its text, so a map saved under it keeps its subagents only.
-const TEXT_PAIRED_VERSION: u32 = 1;
+const MAP_VERSION: u32 = 3;
 // The kind a call that names none stands for.
 const DEFAULT_KIND: &str = "general-purpose";
 // What a subagent calls its own agent when it sends it a message.
@@ -62,6 +62,8 @@ struct TerminalAgents {
     /// Subagents that began before their call arrived.
     waiting: Vec<String>,
     batches: Batches,
+    ticks: u64,
+    last_prompt_turn: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +122,7 @@ fn new_subagent(id: &str, kind: Option<String>, now_ms: u64) -> MapSubagent {
         report: None,
         started_ms: now_ms,
         stopped_ms: None,
+        finished_tick: None,
     }
 }
 
@@ -142,20 +145,21 @@ fn apply_naming_texts(subagent: &mut MapSubagent, naming: Naming) {
     }
 }
 
-fn stop(subagent: &mut MapSubagent, now_ms: u64) -> bool {
+fn stop(subagent: &mut MapSubagent, now_ms: u64, ticks: u64) -> bool {
     if !subagent.running {
         return false;
     }
     subagent.running = false;
     subagent.stopped_ms = Some(now_ms);
+    subagent.finished_tick = Some(ticks);
     true
 }
 
-fn restored(mut subagents: Vec<MapSubagent>) -> TerminalAgents {
+fn restored(mut subagents: Vec<MapSubagent>, ticks: u64) -> TerminalAgents {
     // nothing will ever report the end of a subagent from an earlier launch
     for subagent in &mut subagents {
         let started = subagent.started_ms;
-        stop(subagent, started);
+        stop(subagent, started, ticks);
     }
     let newest = subagents.iter().map(|subagent| subagent.batch).max();
     let mut batches = Batches::default();
@@ -165,6 +169,7 @@ fn restored(mut subagents: Vec<MapSubagent>) -> TerminalAgents {
     TerminalAgents {
         subagents,
         batches,
+        ticks,
         ..TerminalAgents::default()
     }
 }
@@ -173,31 +178,49 @@ fn read_stored(text: &str) -> Option<AgentMap> {
     let value: Value = serde_json::from_str(text).ok()?;
     let version_field = value.get("version")?;
     let version = version_field.as_u64()?;
-    let is_current = version == u64::from(MAP_VERSION);
-    let is_text_paired = version == u64::from(TEXT_PAIRED_VERSION);
-    if !is_current && !is_text_paired {
+    if version != u64::from(MAP_VERSION) {
         return None;
     }
     let map_field = value.get("map")?;
     let map = map_field.clone();
-    let mut stored: AgentMap = serde_json::from_value(map).ok()?;
-    if is_text_paired {
-        stored.talks.clear();
+    serde_json::from_value(map).ok()
+}
+
+fn shown_ids(subagents: &[MapSubagent], ticks: u64) -> BTreeSet<String> {
+    let mut shown = BTreeSet::new();
+    let mut parents = BTreeMap::new();
+    for subagent in subagents {
+        if !is_gone(subagent.strength(ticks)) {
+            shown.insert(subagent.id.clone());
+        }
+        if let Some(parent) = &subagent.parent {
+            parents.insert(subagent.id.clone(), parent.clone());
+        }
     }
-    Some(stored)
+    let live: Vec<String> = shown.iter().cloned().collect();
+    for id in live {
+        let mut next = parents.get(&id).cloned();
+        while let Some(parent) = next {
+            if !shown.insert(parent.clone()) {
+                break;
+            }
+            next = parents.get(&parent).cloned();
+        }
+    }
+    shown
 }
 
 impl Batches {
-    fn batch_for(&mut self, caller: &Option<String>, now_ms: u64) -> u32 {
+    fn batch_for(&mut self, caller: &Option<String>, now_ms: u64) -> (u32, bool) {
         let joined = self.joined(caller, now_ms);
         let Some(batch) = joined else {
             let opened = self.next;
             self.next += 1;
             self.latest.insert(caller.clone(), (now_ms, opened));
-            return opened;
+            return (opened, true);
         };
         self.latest.insert(caller.clone(), (now_ms, batch));
-        batch
+        (batch, false)
     }
 
     fn joined(&self, caller: &Option<String>, now_ms: u64) -> Option<u32> {
@@ -253,13 +276,32 @@ impl TerminalAgents {
         self.subagents.push(subagent);
     }
 
+    fn batch_in(&mut self, caller: &Option<String>, now_ms: u64) -> (u32, bool) {
+        let (batch, opened) = self.batches.batch_for(caller, now_ms);
+        if opened {
+            self.ticks += 1;
+        }
+        (batch, opened)
+    }
+
+    fn asked(&mut self, turn: Option<&str>) -> Change {
+        let repeated = turn.is_some() && self.last_prompt_turn.as_deref() == turn;
+        if repeated {
+            return Change::None;
+        }
+        self.last_prompt_turn = turn.map(str::to_string);
+        self.ticks += 1;
+        Change::Shaped
+    }
+
     fn called(&mut self, mut call: QueuedCall, now_ms: u64) -> Change {
-        call.batch = self.batches.batch_for(&call.caller, now_ms);
+        let (batch, opened) = self.batch_in(&call.caller, now_ms);
+        call.batch = batch;
         let kinds = self.waiting_kinds();
         let picked = pick_by_kind(&kinds, call.kind.as_deref());
         let Some(position) = picked else {
             self.calls.push(call);
-            return Change::None;
+            return shaped_if(opened);
         };
         let agent = self.waiting.remove(position);
         if let Some(index) = self.index_of(&agent) {
@@ -279,7 +321,8 @@ impl TerminalAgents {
             let call = self.calls.remove(position);
             apply_call(&mut subagent, call);
         } else {
-            subagent.batch = self.batches.batch_for(&None, now_ms);
+            let (batch, _) = self.batch_in(&None, now_ms);
+            subagent.batch = batch;
             self.waiting.push(agent.to_string());
         }
         self.add(subagent);
@@ -293,6 +336,7 @@ impl TerminalAgents {
         }
         subagent.running = true;
         subagent.stopped_ms = None;
+        subagent.finished_tick = None;
         Change::Shaped
     }
 
@@ -304,6 +348,7 @@ impl TerminalAgents {
         };
         let before = self.subagents[index].clone();
         let was_waiting = self.stop_waiting(agent);
+        let ticks = self.ticks;
         let subagent = &mut self.subagents[index];
         if was_waiting && let Some(call) = queued {
             apply_call(subagent, call);
@@ -311,7 +356,7 @@ impl TerminalAgents {
         let finished = naming.finished;
         apply_naming_texts(subagent, naming);
         if finished {
-            stop(subagent, now_ms);
+            stop(subagent, now_ms, ticks);
         }
         let moved = *subagent != before;
         shaped_if(moved)
@@ -322,12 +367,13 @@ impl TerminalAgents {
         if let Some(call) = queued {
             apply_call(&mut subagent, call);
         } else {
-            subagent.batch = self.batches.batch_for(&None, now_ms);
+            let (batch, _) = self.batch_in(&None, now_ms);
+            subagent.batch = batch;
         }
         let finished = naming.finished;
         apply_naming_texts(&mut subagent, naming);
         if finished {
-            stop(&mut subagent, now_ms);
+            stop(&mut subagent, now_ms, self.ticks);
         }
         self.add(subagent);
     }
@@ -337,8 +383,9 @@ impl TerminalAgents {
             return Change::None;
         };
         self.stop_waiting(agent);
+        let ticks = self.ticks;
         let subagent = &mut self.subagents[index];
-        let mut moved = stop(subagent, now_ms);
+        let mut moved = stop(subagent, now_ms, ticks);
         if report.is_some() && subagent.report != report {
             subagent.report = report;
             moved = true;
@@ -351,13 +398,14 @@ impl TerminalAgents {
             return Change::None;
         };
         self.stop_waiting(agent);
+        let ticks = self.ticks;
         let subagent = &mut self.subagents[index];
         let mut moved = false;
         if subagent.report.is_none() {
             subagent.report = Some(text.to_string());
             moved = true;
         }
-        if stop(subagent, now_ms) {
+        if stop(subagent, now_ms, ticks) {
             moved = true;
         }
         shaped_if(moved)
@@ -377,8 +425,9 @@ impl TerminalAgents {
 
     fn end_session(&mut self, now_ms: u64) -> Change {
         let mut stopped = false;
+        let ticks = self.ticks;
         for subagent in &mut self.subagents {
-            if stop(subagent, now_ms) {
+            if stop(subagent, now_ms, ticks) {
                 stopped = true;
             }
         }
@@ -398,12 +447,19 @@ impl AgentMaps {
             return AgentMaps::default();
         };
         let mut terminals = BTreeMap::new();
-        for agent in map.agents {
-            terminals.insert(agent.terminal, restored(agent.subagents));
+        for agent in &map.agents {
+            let counted = map.ticks_of(&agent.terminal);
+            let subagents = agent.subagents.clone();
+            terminals.insert(agent.terminal.clone(), restored(subagents, counted));
+        }
+        let AgentMap { talks, ticks, .. } = map;
+        for (terminal, counted) in ticks {
+            let held: &mut TerminalAgents = terminals.entry(terminal).or_default();
+            held.ticks = counted;
         }
         AgentMaps {
             terminals,
-            talks: Talks::from_saved(map.talks),
+            talks: Talks::from_saved(talks),
         }
     }
 
@@ -412,7 +468,11 @@ impl AgentMaps {
         match read {
             EntryRead::MessageIn {
                 from, pid, text, ..
-            } => self.talks.message_in(terminal, from, *pid, text, now_ms),
+            } => {
+                let moment = self.moment(terminal, now_ms);
+                let moved = self.talks.message_in(terminal, from, *pid, text, moment);
+                moved.max(Change::Shaped)
+            }
             EntryRead::MessageOut {
                 to,
                 pid,
@@ -424,8 +484,11 @@ impl AgentMaps {
                     return Change::None;
                 }
                 let summary = summary.as_deref();
-                self.talks
-                    .message_out(terminal, to, *pid, text, summary, now_ms)
+                let moment = self.moment(terminal, now_ms);
+                let moved = self
+                    .talks
+                    .message_out(terminal, to, *pid, text, summary, moment);
+                moved.max(Change::Shaped)
             }
             _ => self.read_subagents(terminal, read, now_ms),
         }
@@ -447,9 +510,10 @@ impl AgentMaps {
     /// Removes a closed terminal's subagents and talks, and what was learned about it.
     pub(crate) fn terminal_closed(&mut self, terminal: &TerminalId) -> Change {
         let removed = self.terminals.remove(terminal);
-        let had_subagents = removed.is_some_and(|agents| !agents.subagents.is_empty());
+        let had_state =
+            removed.is_some_and(|agents| !agents.subagents.is_empty() || agents.ticks > 0);
         let had_talks = self.talks.forget(terminal);
-        let moved = had_subagents || had_talks;
+        let moved = had_state || had_talks;
         shaped_if(moved)
     }
 
@@ -465,10 +529,56 @@ impl AgentMaps {
         change
     }
 
-    /// The map as the window draws it: only terminals that have subagents.
+    /// The map as the window draws it: the lines that have not faded away, on terminals that still have a subagent.
     pub(crate) fn shown(&self) -> AgentMap {
+        let stored = self.stored();
         let mut agents = Vec::new();
+        for agent in &stored.agents {
+            let ticks = stored.ticks_of(&agent.terminal);
+            let ids = shown_ids(&agent.subagents, ticks);
+            let subagents: Vec<MapSubagent> = agent
+                .subagents
+                .iter()
+                .filter(|subagent| ids.contains(&subagent.id))
+                .cloned()
+                .collect();
+            if subagents.is_empty() {
+                continue;
+            }
+            agents.push(MapAgent {
+                terminal: agent.terminal.clone(),
+                subagents,
+            });
+        }
+        let talks: Vec<MapTalk> = stored
+            .talks
+            .iter()
+            .filter(|talk| !is_gone(talk.strength(&stored)))
+            .cloned()
+            .collect();
+        AgentMap {
+            agents,
+            talks,
+            ticks: stored.ticks,
+        }
+    }
+
+    /// The map as it is stored, `{"version":3,"map":...}`; none when it cannot be written out.
+    pub(crate) fn saved_text(&self) -> Option<String> {
+        let stored = Stored {
+            version: MAP_VERSION,
+            map: self.stored(),
+        };
+        serde_json::to_string(&stored).ok()
+    }
+
+    fn stored(&self) -> AgentMap {
+        let mut agents = Vec::new();
+        let mut ticks = BTreeMap::new();
         for (terminal, held) in &self.terminals {
+            if held.ticks > 0 {
+                ticks.insert(terminal.clone(), held.ticks);
+            }
             if held.subagents.is_empty() {
                 continue;
             }
@@ -479,17 +589,18 @@ impl AgentMaps {
         }
         AgentMap {
             agents,
-            talks: self.talks.shown(),
+            talks: self.talks.stored(),
+            ticks,
         }
     }
 
-    /// The map as it is stored, `{"version":2,"map":...}`; none when it cannot be written out.
-    pub(crate) fn saved_text(&self) -> Option<String> {
-        let stored = Stored {
-            version: MAP_VERSION,
-            map: self.shown(),
-        };
-        serde_json::to_string(&stored).ok()
+    fn moment(&mut self, terminal: &TerminalId, now_ms: u64) -> Moment {
+        let agents = self.terminals.entry(terminal.clone()).or_default();
+        agents.ticks += 1;
+        Moment {
+            tick: agents.ticks,
+            now_ms,
+        }
     }
 
     fn is_within_one_agent(&self, terminal: &TerminalId, to: &Peer, context: &StepContext) -> bool {
@@ -527,6 +638,7 @@ impl AgentMaps {
                 };
                 agents.called(queued, now_ms)
             }
+            EntryRead::Asked { turn, .. } => agents.asked(turn.as_deref()),
             EntryRead::SubagentBegan { agent, kind } => agents.began(agent, kind.clone(), now_ms),
             EntryRead::SubagentNamed {
                 agent,
@@ -572,7 +684,7 @@ mod tests {
 
     use super::{AgentMaps, Change};
 
-    const STORED_MAP: &str = r#"{"version":2,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b"}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null}]}]}}"#;
+    const STORED_MAP: &str = r#"{"version":3,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null,"finished_tick":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000,"finished_tick":2}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b","terminal_tick":3,"peer_tick":1}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null,"terminal_tick":4,"peer_tick":null}]}],"ticks":{"t1":4,"t2":1}}}"#;
 
     fn terminal(name: &str) -> TerminalId {
         TerminalId(name.to_string())
@@ -706,6 +818,34 @@ mod tests {
         }
     }
 
+    fn asked(turn: &str) -> EntryRead {
+        EntryRead::Asked {
+            text: "go".to_string(),
+            turn: some(turn),
+        }
+    }
+
+    fn ticks(maps: &AgentMaps, name: &str) -> u64 {
+        maps.stored().ticks_of(&terminal(name))
+    }
+
+    fn prompt(maps: &mut AgentMaps, name: &str, count: usize) {
+        let id = terminal(name);
+        for _ in 0..count {
+            let turn = format!("turn-{}", ticks(maps, name));
+            maps.read(&id, &asked(&turn), 0);
+        }
+    }
+
+    fn shown_subagents(maps: &AgentMaps) -> Vec<String> {
+        let agents = maps.shown().agents;
+        let mut ids = Vec::new();
+        for agent in agents {
+            ids.extend(agent.subagents.into_iter().map(|subagent| subagent.id));
+        }
+        ids
+    }
+
     fn texts(talk: &MapTalk) -> Vec<&str> {
         let messages = talk.messages.iter();
         messages.map(|message| message.text.as_str()).collect()
@@ -739,7 +879,7 @@ mod tests {
         let t1 = terminal("t1");
 
         let call = called("call-1", None, Some("general-purpose"), "fg probe");
-        assert_eq!(maps.read(&t1, &call, 0), Change::None);
+        assert_eq!(maps.read(&t1, &call, 0), Change::Shaped);
         let begin = began("a1", Some("general-purpose"));
         assert_eq!(maps.read(&t1, &begin, 100), Change::Shaped);
         let working = subagent(&maps, "t1", "a1");
@@ -1058,6 +1198,8 @@ mod tests {
             from_terminal: true,
             text: format!("{cut}{CUT_MARK}"),
             summary: some("Long"),
+            terminal_tick: Some(1),
+            peer_tick: Some(1),
         };
         let send = (a.clone(), sent_to(22, &long, Some("Long")));
         let receipt = (b.clone(), received_from("code-a", 11, &received_text));
@@ -1218,7 +1360,7 @@ mod tests {
             }
             let outsider_address = address(pids[OUTSIDER]);
             let mut found = Vec::new();
-            for talk in maps.shown().talks {
+            for talk in maps.stored().talks {
                 let own = index_of(&talk.terminal);
                 let other = match &talk.peer {
                     MapPeer::Terminal(peer) => index_of(peer),
@@ -1243,6 +1385,106 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_subagent_leaves_the_shown_map_on_its_fourth_tick_but_stays_saved() {
+        let mut maps = AgentMaps::default();
+        let t1 = terminal("t1");
+        maps.read(&t1, &named("s1", None, Some("job"), true), 0);
+
+        prompt(&mut maps, "t1", 3);
+        assert_eq!(shown_subagents(&maps), ["s1"]);
+
+        prompt(&mut maps, "t1", 1);
+        assert!(shown_subagents(&maps).is_empty());
+        let saved = maps.saved_text().expect("the map can be written out");
+        assert!(saved.contains("\"id\":\"s1\""));
+    }
+
+    #[test]
+    fn one_submit_is_one_tick_and_a_batch_or_message_is_one_more() {
+        let mut maps = AgentMaps::default();
+        let t1 = terminal("t1");
+
+        maps.read(&t1, &asked("turn-a"), 0);
+        let stranger = peer(Some("stranger"), None);
+        maps.read(&t1, &received(stranger, "hi"), 10);
+        maps.read(&t1, &asked("turn-a"), 20);
+        assert_eq!(ticks(&maps, "t1"), 2, "one prompt and one message");
+
+        maps.read(&t1, &called("c1", None, None, "first"), 100);
+        assert_eq!(ticks(&maps, "t1"), 3, "a batch opened");
+        maps.read(&t1, &called("c2", None, None, "joined"), 200);
+        assert_eq!(ticks(&maps, "t1"), 3, "a call joining the batch");
+        maps.read(&t1, &called("c3", None, None, "second"), 5_000);
+        assert_eq!(ticks(&maps, "t1"), 4, "a second batch");
+
+        let to_main = sent_by(Some("s1"), peer(Some("main"), None), "report");
+        maps.read(&t1, &to_main, 6_000);
+        assert_eq!(ticks(&maps, "t1"), 4, "a message within one agent");
+    }
+
+    #[test]
+    fn a_parent_stays_while_a_subagent_it_called_is_shown() {
+        let mut maps = AgentMaps::default();
+        let t1 = terminal("t1");
+        maps.read(&t1, &named("p", None, Some("parent"), true), 0);
+        maps.read(&t1, &called("c1", Some("p"), None, "child"), 5_000);
+        maps.read(&t1, &began("c", None), 5_100);
+
+        prompt(&mut maps, "t1", 6);
+        assert_eq!(shown_subagents(&maps), ["p", "c"]);
+
+        maps.read(&t1, &ended("c", None), 6_000);
+        prompt(&mut maps, "t1", 4);
+        assert!(shown_subagents(&maps).is_empty());
+    }
+
+    #[test]
+    fn a_talk_that_popped_out_comes_back_with_its_count() {
+        let mut maps = AgentMaps::default();
+        let t1 = terminal("t1");
+        let out = peer(Some("out"), None);
+        maps.read(&t1, &sent(out.clone(), "hi"), 0);
+        assert_eq!(maps.shown().talks.len(), 1);
+
+        prompt(&mut maps, "t1", 9);
+        assert!(maps.shown().talks.is_empty());
+
+        maps.read(&t1, &sent(out, "again"), 100);
+        let back = maps.shown().talks;
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].messages.len(), 2);
+    }
+
+    #[test]
+    fn an_unpaired_half_still_ages_its_talk_on_the_end_that_sent_it() {
+        let mut sent_out = AgentMaps::default();
+        let t1 = terminal("t1");
+        sent_out.read(&t1, &sent_to(900, "x", None), 0);
+        prompt(&mut sent_out, "t1", 8);
+        assert_eq!(sent_out.shown().talks.len(), 1);
+        prompt(&mut sent_out, "t1", 1);
+        assert!(sent_out.shown().talks.is_empty());
+
+        let mut heard = AgentMaps::default();
+        heard.read(&t1, &received(peer(Some("stranger"), None), "ping"), 0);
+        prompt(&mut heard, "t1", 9);
+        assert!(heard.shown().talks.is_empty());
+    }
+
+    #[test]
+    fn a_terminal_with_only_faded_subagents_keeps_its_talks() {
+        let mut maps = AgentMaps::default();
+        let t1 = terminal("t1");
+        maps.read(&t1, &named("s1", None, Some("job"), true), 0);
+        maps.read(&t1, &sent(peer(Some("out"), None), "hi"), 10);
+
+        prompt(&mut maps, "t1", 4);
+        let shown = maps.shown();
+        assert!(shown.agents.is_empty());
+        assert_eq!(shown.talks.len(), 1);
+    }
+
+    #[test]
     fn a_saved_map_reads_back_and_what_was_running_is_stopped() {
         let mut built = AgentMaps::default();
         let t1 = terminal("t1");
@@ -1262,6 +1504,7 @@ mod tests {
         let mut expected = built.shown();
         expected.agents[0].subagents[0].running = false;
         expected.agents[0].subagents[0].stopped_ms = Some(100);
+        expected.agents[0].subagents[0].finished_tick = Some(4);
         assert_eq!(restored.shown(), expected);
 
         let restored_batches = expected.agents[0].subagents.iter().map(|s| s.batch);
@@ -1270,17 +1513,11 @@ mod tests {
         restored.read(&t1, &began("s3", None), 10_100);
         assert!(subagent(&restored, "t1", "s3").batch > newest_restored);
 
-        let newer = STORED_MAP.replace("\"version\":2", "\"version\":3");
-        for unreadable in ["not json", newer.as_str()] {
+        let older = STORED_MAP.replace("\"version\":3", "\"version\":2");
+        for unreadable in ["not json", older.as_str()] {
             let empty = AgentMaps::from_saved(Some(unreadable));
             assert_eq!(empty.shown(), AgentMap::default());
         }
-
-        let text_paired = STORED_MAP.replace("\"version\":2", "\"version\":1");
-        let without_talks = AgentMaps::from_saved(Some(&text_paired));
-        let mut subagents_only = expected.clone();
-        subagents_only.talks.clear();
-        assert_eq!(without_talks.shown(), subagents_only);
 
         let mut crowded = AgentMaps::default();
         for number in 0..201 {
