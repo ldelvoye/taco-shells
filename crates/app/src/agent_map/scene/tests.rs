@@ -272,11 +272,19 @@ fn a_dots_label_faces_away_from_its_agent_and_a_nested_batch_sits_farther_out() 
     let left = arc_dots(
         &terminal("t1"),
         &members,
+        0,
         hub,
         (-100.0, 0.0),
         MIN_ARC_RADIUS,
     );
-    let right = arc_dots(&terminal("t1"), &members, hub, (100.0, 0.0), MIN_ARC_RADIUS);
+    let right = arc_dots(
+        &terminal("t1"),
+        &members,
+        0,
+        hub,
+        (100.0, 0.0),
+        MIN_ARC_RADIUS,
+    );
     assert!(left[0].label_on_left);
     assert!(!right[0].label_on_left);
 
@@ -758,4 +766,53 @@ fn a_talks_digest_is_its_newest_summary_or_its_opening_words() {
     };
     let scene = settled(&map, &[agent_box("t1"), agent_box("t2")]);
     assert_eq!(scene.badges[0].digest, "Rebased onto main, thanks");
+}
+
+fn finished_at(id: &str, tick: u64) -> MapSubagent {
+    let mut finished = sub(id, None, 0);
+    finished.finished_tick = Some(tick);
+    finished
+}
+
+fn stamped_talk(from: &str, messages: usize) -> MapTalk {
+    let mut stamped = talk(from, MapPeer::Outside("x".to_string()), messages);
+    for message in &mut stamped.messages {
+        message.terminal_tick = Some(0);
+    }
+    stamped
+}
+
+#[test]
+fn a_line_is_drawn_as_dark_as_it_is_strong() {
+    let mut running = sub("run", None, 0);
+    running.running = true;
+    let agent = MapAgent {
+        terminal: terminal("t1"),
+        subagents: vec![running, finished_at("old", 0)],
+    };
+    let mut map = AgentMap {
+        agents: vec![agent],
+        talks: vec![stamped_talk("t1", 3), stamped_talk("t1", 1)],
+        ..AgentMap::default()
+    };
+    map.ticks.insert(terminal("t1"), 0);
+    let fresh_scene = settled(&map, &[agent_box("t1")]);
+    map.ticks.insert(terminal("t1"), 2);
+    let aged_scene = settled(&map, &[agent_box("t1")]);
+
+    let dot_alpha = |scene: &Scene, id: &str| dots_named(scene, id)[0].alpha;
+    let line_alpha = |scene: &Scene, id: &str| {
+        let line = scene.lines.iter().find(|line| match &line.link {
+            Link::Subagent { id: own, .. } => own == id,
+            Link::Talk(_) => false,
+        });
+        line.unwrap().alpha
+    };
+    assert_eq!(dot_alpha(&aged_scene, "run"), 1.0);
+    assert_eq!(line_alpha(&aged_scene, "run"), 1.0);
+    assert!(dot_alpha(&aged_scene, "old") < dot_alpha(&fresh_scene, "old"));
+    assert!(line_alpha(&aged_scene, "old") < line_alpha(&fresh_scene, "old"));
+
+    assert_eq!(fresh_scene.badges[0].alpha, 1.0);
+    assert!(fresh_scene.badges[1].alpha < 1.0);
 }

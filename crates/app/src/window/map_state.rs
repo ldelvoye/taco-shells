@@ -718,6 +718,7 @@ mod tests {
             running: false,
             label: "subagent".to_string(),
             label_on_left: false,
+            alpha: 1.0,
         }
     }
 

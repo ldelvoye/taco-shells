@@ -133,6 +133,7 @@ mod tests {
                 id: id.to_string(),
                 parent: parent.map(str::to_string),
             },
+            alpha: 1.0,
         }
     }
 
@@ -142,6 +143,7 @@ mod tests {
             to: (1.0, 1.0),
             dashed: true,
             link: Link::Talk(index),
+            alpha: 1.0,
         }
     }
 

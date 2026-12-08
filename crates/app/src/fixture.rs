@@ -193,6 +193,12 @@ const REVIEW_REPLY: &str =
 const REVIEW_ASK_SUMMARY: &str = "Ask review-pr to check the retry change";
 const REVIEW_REPLY_SUMMARY: &str = "Backoff is right, mock the clock";
 const OUTSIDE_MESSAGE: &str = "The flaky retry test is quarantined on CI now; it is yours to fix.";
+const OUTSIDE_FOLLOW_UPS: [&str; 4] = [
+    "which test is flaky?",
+    "show me the retry helper",
+    "rerun it twice",
+    "thanks, that is enough",
+];
 
 const LONE_SUBAGENT: FixtureSubagent = FixtureSubagent {
     agent: "a1f0c2",
@@ -1127,6 +1133,10 @@ fn map_story(inputs: &mut Inputs, working: &AgentLog, needs: &AgentLog, done: &A
     inputs.sent(needs, 7, LOCK_NAME, REVIEW_REPLY, REVIEW_REPLY_SUMMARY);
     inputs.heard(working, 7, &review, REVIEW_REPLY);
     inputs.heard(done, 6, &outside, OUTSIDE_MESSAGE);
+    for (index, follow_up) in OUTSIDE_FOLLOW_UPS.iter().enumerate() {
+        let minutes_ago = 5 - index as u64;
+        inputs.asked(done, minutes_ago, follow_up);
+    }
 }
 
 fn checkout_file(relative: &str) -> String {
