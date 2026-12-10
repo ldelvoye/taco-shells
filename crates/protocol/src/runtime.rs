@@ -110,6 +110,11 @@ pub enum RuntimeReport {
     Submitted {
         id: TerminalId,
     },
+    /// The shell left its prompt for a program (`at_prompt: false`) or has it back. Sampled after output; a terminal starts at its prompt.
+    PromptChanged {
+        id: TerminalId,
+        at_prompt: bool,
+    },
     Answer {
         ask: u64,
         value: RuntimeAnswer,

@@ -13,8 +13,8 @@ use crate::shells::Shells;
 const DEFAULT_SCROLLBACK: usize = 1000;
 /// The longest title reported, since every row's title is published with the workspace's state.
 const TITLE_CHARS: usize = 1024;
-/// The shortest time between two reads of a terminal's directory, however much its shell prints.
-const DIRECTORY_FLOOR: Duration = Duration::from_millis(200);
+/// The shortest time between two checks of a terminal's shell, however much it prints.
+const SHELL_CHECK_FLOOR: Duration = Duration::from_millis(200);
 /// A write holding this byte submits a line, typed or pasted.
 const CARRIAGE_RETURN: u8 = b'\r';
 /// A terminal's cell size until a view gives one: a program asking for pixels is told zero.
@@ -71,8 +71,9 @@ struct Screen {
     view: View,
     reported_title: Option<String>,
     reported_directory: String,
-    directory_checked: Option<Instant>,
-    directory_due: bool,
+    shell_checked: Option<Instant>,
+    shell_due: bool,
+    reported_at_prompt: bool,
 }
 
 /// Every terminal's screen, and what each input does to them. No threads, no clock of its own: the driver passes the time in.
@@ -108,16 +109,16 @@ impl<S: Shells> Core<S> {
         std::mem::take(&mut self.effects)
     }
 
-    /// Runs the directory reads put off by the floor. Call it at `next_deadline`.
+    /// Runs the shell checks put off by the floor. Call it at `next_deadline`.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut due = Vec::new();
         for (id, screen) in &self.screens {
-            if screen.directory_due {
+            if screen.shell_due {
                 due.push(id.clone());
             }
         }
         for id in due {
-            self.check_directory(&id, now);
+            self.check_shell(&id, now);
         }
         std::mem::take(&mut self.effects)
     }
@@ -126,13 +127,13 @@ impl<S: Shells> Core<S> {
     pub fn next_deadline(&self) -> Option<Instant> {
         let mut earliest: Option<Instant> = None;
         for screen in self.screens.values() {
-            if !screen.directory_due {
+            if !screen.shell_due {
                 continue;
             }
-            let Some(checked) = screen.directory_checked else {
+            let Some(checked) = screen.shell_checked else {
                 continue;
             };
-            let deadline = checked + DIRECTORY_FLOOR;
+            let deadline = checked + SHELL_CHECK_FLOOR;
             let sooner = match earliest {
                 Some(current) => deadline < current,
                 None => true,
@@ -222,8 +223,9 @@ impl<S: Shells> Core<S> {
             view: View::None,
             reported_title: None,
             reported_directory: directory.clone(),
-            directory_checked: None,
-            directory_due: false,
+            shell_checked: None,
+            shell_due: false,
+            reported_at_prompt: true,
         };
         self.screens.insert(start.id.clone(), screen);
         self.report(RuntimeReport::Started {
@@ -292,7 +294,7 @@ impl<S: Shells> Core<S> {
             self.send_snapshot(&id, attachment);
         }
 
-        self.check_directory(&id, now);
+        self.check_shell(&id, now);
     }
 
     fn titled(&mut self, id: &TerminalId, title: String) {
@@ -310,21 +312,30 @@ impl<S: Shells> Core<S> {
         });
     }
 
-    fn check_directory(&mut self, id: &TerminalId, now: Instant) {
+    fn check_shell(&mut self, id: &TerminalId, now: Instant) {
         let Some(screen) = self.screens.get_mut(id) else {
             return;
         };
-        if let Some(checked) = screen.directory_checked
-            && now < checked + DIRECTORY_FLOOR
+        if let Some(checked) = screen.shell_checked
+            && now < checked + SHELL_CHECK_FLOOR
         {
-            screen.directory_due = true;
+            screen.shell_due = true;
             return;
         }
-        screen.directory_checked = Some(now);
-        screen.directory_due = false;
+        screen.shell_checked = Some(now);
+        screen.shell_due = false;
+
+        let at_prompt = self.shells.at_prompt(id);
+        if at_prompt != screen.reported_at_prompt {
+            screen.reported_at_prompt = at_prompt;
+            self.report(RuntimeReport::PromptChanged {
+                id: id.clone(),
+                at_prompt,
+            });
+        }
 
         // A program running in the foreground is not the shell, so its directory is not the terminal's.
-        if !self.shells.at_prompt(id) {
+        if !at_prompt {
             return;
         }
         let Some(directory) = self.shells.directory(id) else {
