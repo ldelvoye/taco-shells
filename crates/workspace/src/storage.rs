@@ -7,7 +7,8 @@ use std::time::UNIX_EPOCH;
 use taco_protocol::HarnessId;
 
 use crate::history::SessionKey;
-use crate::save::{SAVE_VERSION, read_saved, version_of};
+use crate::save::read_saved;
+use crate::stored::Stored;
 
 const SAVE_FILE: &str = "workspace.json";
 const TEMPORARY_FILE: &str = "workspace.json.tmp";
@@ -127,8 +128,7 @@ fn copy_for(replaced: &[u8]) -> Option<&'static str> {
     let Ok(text) = std::str::from_utf8(replaced) else {
         return Some(UNREADABLE_COPY_FILE);
     };
-    let version = version_of(text);
-    let ours = version == Some(SAVE_VERSION) && read_saved(text).is_some();
+    let ours = matches!(read_saved(text), Stored::Read(_));
     if ours {
         return None;
     }

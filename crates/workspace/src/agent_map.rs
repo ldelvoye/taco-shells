@@ -8,6 +8,7 @@ use taco_protocol::{
 };
 
 use self::talks::{Moment, Talks};
+use crate::stored::Stored;
 
 mod talks;
 
@@ -16,7 +17,7 @@ const BATCH_WINDOW_MS: u64 = 2_000;
 // A terminal keeps this many subagents, the oldest stopped ones going first.
 const KEPT_SUBAGENTS: usize = 200;
 // The version a map is saved under and read back by.
-const MAP_VERSION: u32 = 3;
+const MAP_VERSION: u64 = 3;
 // The kind a call that names none stands for.
 const DEFAULT_KIND: &str = "general-purpose";
 // What a subagent calls its own agent when it sends it a message.
@@ -67,8 +68,8 @@ struct TerminalAgents {
 }
 
 #[derive(Serialize)]
-struct Stored {
-    version: u32,
+struct StoredMap {
+    version: u64,
     map: AgentMap,
 }
 
@@ -174,16 +175,30 @@ fn restored(mut subagents: Vec<MapSubagent>, ticks: u64) -> TerminalAgents {
     }
 }
 
-fn read_stored(text: &str) -> Option<AgentMap> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    let version_field = value.get("version")?;
-    let version = version_field.as_u64()?;
-    if version != u64::from(MAP_VERSION) {
-        return None;
+pub(crate) fn read_stored(text: &str) -> Stored<AgentMap> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Stored::Unreadable;
+    };
+    let Some(version_field) = value.get("version") else {
+        return Stored::Unreadable;
+    };
+    let Some(version) = version_field.as_u64() else {
+        return Stored::Unreadable;
+    };
+    match version {
+        MAP_VERSION => {
+            let Some(map_field) = value.get("map") else {
+                return Stored::Unreadable;
+            };
+            let map = map_field.clone();
+            let Ok(read) = serde_json::from_value(map) else {
+                return Stored::Unreadable;
+            };
+            Stored::Read(read)
+        }
+        newer if newer > MAP_VERSION => Stored::Newer,
+        _ => Stored::Unreadable,
     }
-    let map_field = value.get("map")?;
-    let map = map_field.clone();
-    serde_json::from_value(map).ok()
 }
 
 /// The subagents not yet gone, with every caller above one of them, so no shown line loses its caller's end.
@@ -444,7 +459,7 @@ impl AgentMaps {
         let Some(text) = text else {
             return AgentMaps::default();
         };
-        let Some(map) = read_stored(text) else {
+        let Some(map) = read_stored(text).read() else {
             return AgentMaps::default();
         };
         let AgentMap {
@@ -572,7 +587,7 @@ impl AgentMaps {
 
     /// The whole map as it is stored, faded lines included; none when it cannot be written out.
     pub(crate) fn saved_text(&self) -> Option<String> {
-        let stored = Stored {
+        let stored = StoredMap {
             version: MAP_VERSION,
             map: self.stored(),
         };
@@ -689,7 +704,8 @@ mod tests {
         AgentMap, MapMessage, MapPeer, MapSubagent, MapTalk, Peer, Step, TerminalId,
     };
 
-    use super::{AgentMaps, Change};
+    use super::{AgentMaps, Change, read_stored};
+    use crate::stored::Stored;
 
     const STORED_MAP: &str = r#"{"version":3,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null,"finished_tick":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000,"finished_tick":2}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b","terminal_tick":3,"peer_tick":1}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null,"terminal_tick":4,"peer_tick":null}]}],"ticks":{"t1":4,"t2":1}}}"#;
 
@@ -1541,10 +1557,21 @@ mod tests {
         assert!(subagent(&restored, "t1", "s3").batch > newest_restored);
 
         let older = STORED_MAP.replace("\"version\":3", "\"version\":2");
-        for unreadable in ["not json", older.as_str()] {
+        let newer = STORED_MAP.replace("\"version\":3", "\"version\":4");
+        let unknown_peer =
+            STORED_MAP.replace(r#"{"Outside":"stranger"}"#, r#"{"Elsewhere":"stranger"}"#);
+        for unreadable in [
+            "not json",
+            older.as_str(),
+            newer.as_str(),
+            unknown_peer.as_str(),
+        ] {
             let empty = AgentMaps::from_saved(Some(unreadable));
             assert_eq!(empty.shown(), AgentMap::default());
         }
+        assert_eq!(read_stored(&newer), Stored::Newer);
+        assert_eq!(read_stored(&older), Stored::Unreadable);
+        assert_eq!(read_stored(&unknown_peer), Stored::Unreadable);
 
         let mut crowded = AgentMaps::default();
         for number in 0..201 {
