@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use taco_agents::PullRequestSeen;
 use taco_protocol::{Author, PrState, SharedTarget, SharedThing};
 
 use crate::history::shown_thing;
+use crate::stored::Stored;
 
 /// How many things Shared keeps; the oldest goes as a new one comes.
 pub const KEPT_THINGS: usize = 100;
@@ -58,13 +60,6 @@ pub struct SessionBoard {
     pub cwd: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct StateFile {
-    version: Option<u64>,
-    #[serde(flatten)]
-    board: SessionBoard,
-}
-
 #[derive(Serialize)]
 struct StateFileWritten<'a> {
     version: u64,
@@ -72,21 +67,45 @@ struct StateFileWritten<'a> {
     board: &'a SessionBoard,
 }
 
+/// The board a state file's text holds, or why it is not read.
+pub(crate) fn read_state(text: &str) -> Stored<SessionBoard> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Stored::Unreadable;
+    };
+    let Some(object) = value.as_object() else {
+        return Stored::Unreadable;
+    };
+    let version = match object.get("version") {
+        Some(version_field) => {
+            let Some(declared) = version_field.as_u64() else {
+                return Stored::Unreadable;
+            };
+            declared
+        }
+        None => STATE_VERSION,
+    };
+    match version {
+        STATE_VERSION => {
+            let Ok(board) = serde_json::from_value::<SessionBoard>(value) else {
+                return Stored::Unreadable;
+            };
+            Stored::Read(board)
+        }
+        newer if newer > STATE_VERSION => Stored::Newer,
+        _ => Stored::Unreadable,
+    }
+}
+
 impl SessionBoard {
-    /// The board a state file holds; an unreadable file, or one a newer build wrote, is an empty board.
+    /// The board a state file holds; a missing file, or one this build did not read, is an empty board.
     pub fn from_text(text: Option<String>) -> SessionBoard {
         let Some(text) = text else {
             return SessionBoard::default();
         };
-        let parsed: Result<StateFile, _> = serde_json::from_str(&text);
-        let Ok(file) = parsed else {
+        let Some(board) = read_state(&text).read() else {
             return SessionBoard::default();
         };
-        let written_by_another_build = file.version.is_some_and(|version| version != STATE_VERSION);
-        if written_by_another_build {
-            return SessionBoard::default();
-        }
-        file.board
+        board
     }
 
     pub fn text(&self) -> Option<String> {
@@ -351,9 +370,11 @@ mod tests {
         assert_eq!(read, board, "a file from before versions");
         let newer = STORED_STATE.replace(r#""version":1"#, r#""version":2"#);
         assert_eq!(
-            SessionBoard::from_text(Some(newer)),
+            SessionBoard::from_text(Some(newer.clone())),
             SessionBoard::default()
         );
+        assert_eq!(read_state(&newer), Stored::Newer);
+        assert_eq!(read_state("not json"), Stored::Unreadable);
     }
 
     #[test]

@@ -142,7 +142,7 @@ impl Workspace {
         if self.options.restore_on_launch
             && let Some(text) = self.options.storage.read_save()
         {
-            saved = read_saved(&text);
+            saved = read_saved(&text).read();
         }
         let restored = match saved {
             Some(saved) => self.restore(saved, now_ms, &mut out),

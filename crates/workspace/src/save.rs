@@ -7,6 +7,7 @@ use taco_protocol::{Arrangement, Panels, TabGroupId, TerminalId};
 use crate::history::{History, MAX_SLOT, SessionKey, Shown};
 use crate::sessions::{AgentSession, AgentSessions};
 use crate::storage::Storage;
+use crate::stored::Stored;
 
 /// The save file the Rust app writes: one row per terminal.
 pub const SAVE_VERSION: u64 = 2;
@@ -53,22 +54,30 @@ pub(crate) struct SaveScheduler {
     unsaved_since: Option<u64>,
 }
 
-/// The version a save file's text declares, if it is a JSON object with one.
-pub fn version_of(text: &str) -> Option<u64> {
-    let parsed: Value = serde_json::from_str(text).ok()?;
-    parsed.get("version")?.as_u64()
-}
-
-/// The save a file's text describes, or none when it cannot be one.
-pub fn read_saved(text: &str) -> Option<Saved> {
-    let parsed: Value = serde_json::from_str(text).ok()?;
-    let file = parsed.as_object()?;
-    let version = file.get("version")?.as_u64()?;
-    if version != SAVE_VERSION {
-        return None;
+/// The save a file's text describes, or why it is not read.
+pub(crate) fn read_saved(text: &str) -> Stored<Saved> {
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return Stored::Unreadable;
+    };
+    let Some(file) = parsed.as_object() else {
+        return Stored::Unreadable;
+    };
+    let Some(version_field) = file.get("version") else {
+        return Stored::Unreadable;
+    };
+    let Some(version) = version_field.as_u64() else {
+        return Stored::Unreadable;
+    };
+    match version {
+        SAVE_VERSION => {
+            let Some(read) = read_rows(file) else {
+                return Stored::Unreadable;
+            };
+            Stored::Read(repaired(read))
+        }
+        newer if newer > SAVE_VERSION => Stored::Newer,
+        _ => Stored::Unreadable,
     }
-    let read = read_rows(file)?;
-    Some(repaired(read))
 }
 
 /// The text of a version 2 save file.
@@ -378,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_save_this_build_wrote_reads_back_whole_and_writes_the_same_text() {
-        let saved = read_saved(STORED_SAVE).unwrap();
+        let saved = read_saved(STORED_SAVE).read().unwrap();
         assert_eq!(saved_text(&saved), STORED_SAVE);
 
         let t1_history = concat!(
@@ -387,7 +396,7 @@ mod tests {
         );
         let without_t1_history = STORED_SAVE.replace(t1_history, "");
         let before_histories = without_t1_history.replace(r#","history":[]"#, "");
-        let read = read_saved(&before_histories).unwrap();
+        let read = read_saved(&before_histories).read().unwrap();
         let mut rows_without_history = saved.clone();
         for row in &mut rows_without_history.rows {
             row.history.clear();
@@ -398,7 +407,7 @@ mod tests {
             r#""sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":0"#,
             r#""sessionId":"../escaped","slot":0"#,
         );
-        let read = read_saved(&not_a_session_id).unwrap();
+        let read = read_saved(&not_a_session_id).read().unwrap();
         assert_eq!(
             read.rows[0].history.len(),
             1,
@@ -409,7 +418,7 @@ mod tests {
             r#""sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":0"#,
             r#""sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":4294967295"#,
         );
-        let read = read_saved(&slot_too_large).unwrap();
+        let read = read_saved(&slot_too_large).read().unwrap();
         assert_eq!(
             read.rows[0].history.len(),
             1,
@@ -417,15 +426,15 @@ mod tests {
         );
 
         let on_the_right = STORED_SAVE.replace("Bottom", "Right");
-        let saved = read_saved(&on_the_right).unwrap();
+        let saved = read_saved(&on_the_right).read().unwrap();
         assert_eq!(saved_text(&saved), on_the_right);
 
         // the panels as builds before panels were stored by name wrote them
         let terminals_renamed = STORED_SAVE.replace(r#""Terminals":"#, r#""terminals":"#);
         let earlier_panels =
             terminals_renamed.replace(r#""AgentActivity":"#, r#""agent_activity":"#);
-        let read = read_saved(&earlier_panels).unwrap();
-        let current = read_saved(STORED_SAVE).unwrap();
+        let read = read_saved(&earlier_panels).read().unwrap();
+        let current = read_saved(STORED_SAVE).read().unwrap();
         let rows_kept = Saved {
             panels: None,
             ..current
@@ -443,7 +452,7 @@ mod tests {
             {"agent":{"harness":"claude","sessionId":"$(rm -rf /)","cwd":"/x"}},
             {"agent":{"harness":"gone","sessionId":"123e4567-e89b-12d3-a456-426614174000","cwd":"/x"}},
             {"id":"","agent":{"harness":"claude","sessionId":"123e4567-e89b-12d3-a456-426614174000","cwd":""}}]}"#;
-        let saved = read_saved(edited).unwrap();
+        let saved = read_saved(edited).read().unwrap();
         let groups: Vec<Option<usize>> = saved.rows.iter().map(|row| row.tab_group).collect();
         assert_eq!(groups, vec![Some(0), Some(1), None, None, None, None, None]);
         let names: Vec<&str> = saved
@@ -456,8 +465,12 @@ mod tests {
         assert!(saved.rows.iter().all(|row| row.agent.is_none()));
         assert_eq!(saved.rows[6].id, None, "an empty id is minted afresh");
 
-        assert_eq!(read_saved("{"), None);
-        assert_eq!(read_saved(r#"{"version":3,"rows":[]}"#), None);
-        assert_eq!(read_saved(r#"{"version":2}"#), None);
+        assert_eq!(read_saved("{"), Stored::Unreadable);
+        assert_eq!(read_saved(r#"{"version":2}"#), Stored::Unreadable);
+        assert_eq!(
+            read_saved(r#"{"version":1,"groups":[]}"#),
+            Stored::Unreadable
+        );
+        assert_eq!(read_saved(r#"{"version":3,"rows":[]}"#), Stored::Newer);
     }
 }

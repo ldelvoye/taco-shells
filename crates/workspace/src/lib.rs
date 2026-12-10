@@ -13,6 +13,7 @@ mod save;
 mod sessions;
 mod start;
 mod storage;
+mod stored;
 mod workspace;
 
 #[cfg(test)]
