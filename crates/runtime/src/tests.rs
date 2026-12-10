@@ -531,6 +531,33 @@ fn a_directory_is_read_at_the_prompt_at_most_every_200_ms_and_reported_on_a_chan
 }
 
 #[test]
+fn a_shell_leaving_and_regaining_its_prompt_is_reported_once_each_way() {
+    let (mut core, start_time) = opened(&["a"]);
+    let changes = |effects: &[Effect]| -> Vec<bool> {
+        let mut values = Vec::new();
+        for report in reports(effects) {
+            if let RuntimeReport::PromptChanged { at_prompt, .. } = report {
+                values.push(*at_prompt);
+            }
+        }
+        values
+    };
+    let second = |n: u64| start_time + Duration::from_secs(n);
+
+    assert!(changes(&output(&mut core, "a", b"$ ", second(1))).is_empty());
+
+    core.shells_mut().busy.insert(id("a"));
+    assert_eq!(
+        changes(&output(&mut core, "a", b"claude", second(2))),
+        [false]
+    );
+    assert!(changes(&output(&mut core, "a", b"more", second(3))).is_empty());
+
+    core.shells_mut().busy.remove(&id("a"));
+    assert_eq!(changes(&output(&mut core, "a", b"$ ", second(4))), [true]);
+}
+
+#[test]
 fn a_typed_line_is_submitted_and_the_screen_answers_programs_itself() {
     let mut core = Core::new(FakeShells::default());
     let now = Instant::now();
