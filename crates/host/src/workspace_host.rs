@@ -453,6 +453,7 @@ mod tests {
             new_terminal_id: Box::new(new_terminal_id),
             storage: Box::new(Nowhere),
             restore_on_launch: false,
+            agent_activity: true,
         };
         let host = WorkspaceHost::start(options, commands.clone(), window);
 
@@ -484,6 +485,7 @@ mod tests {
             new_terminal_id: Box::new(new_terminal_id),
             storage: Box::new(Nowhere),
             restore_on_launch: false,
+            agent_activity: true,
         };
         let host = WorkspaceHost::start(options, Commands::default(), window);
         // a call that blocks until the thread is through what came before, so the first terminal is published
@@ -578,6 +580,7 @@ mod tests {
             new_terminal_id: Box::new(|| TerminalId("t1".into())),
             storage: Box::new(Nowhere),
             restore_on_launch: false,
+            agent_activity: true,
         };
         let host = WorkspaceHost::start(options, Commands::default(), window);
         let terminal = TerminalId("t1".into());
@@ -678,6 +681,7 @@ mod tests {
             new_terminal_id: Box::new(new_terminal_id),
             storage: Box::new(BreaksOnSave(saves.clone())),
             restore_on_launch: false,
+            agent_activity: true,
         };
         let host = WorkspaceHost::start(options, Commands::default(), window);
 

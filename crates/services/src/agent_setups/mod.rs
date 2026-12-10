@@ -31,6 +31,7 @@ use version::{check_version, current_version, installed_version, probed_harness}
 
 const SUBMIT_CHECK_DELAY: Duration = Duration::from_secs(1);
 const NOT_LOADED_DELAY: Duration = Duration::from_secs(5);
+const PROGRAM_CHECK_DELAY: Duration = Duration::from_secs(60);
 const NO_TOKEN_PROBLEM: &str =
     "The app couldn't write its token file, so agents' activity can't reach it.";
 const NO_PROGRAM_PROBLEM: &str = "The app's own plugin program could not be found.";
@@ -92,6 +93,7 @@ pub struct AgentSetups {
     shared: Arc<Shared>,
     submit_delay: Duration,
     not_loaded_delay: Duration,
+    program_delay: Duration,
     timer: Option<Sender<TimerMessage>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -356,6 +358,7 @@ impl AgentSetups {
             host,
             SUBMIT_CHECK_DELAY,
             NOT_LOADED_DELAY,
+            PROGRAM_CHECK_DELAY,
         )
     }
 
@@ -366,6 +369,7 @@ impl AgentSetups {
         host: AgentSetupsHost,
         submit_delay: Duration,
         not_loaded_delay: Duration,
+        program_delay: Duration,
     ) -> (AgentSetups, Vec<String>) {
         let state = State {
             seen: BTreeMap::new(),
@@ -422,6 +426,7 @@ impl AgentSetups {
             shared,
             submit_delay,
             not_loaded_delay,
+            program_delay,
             timer: Some(sender),
             thread: Some(thread),
         };
@@ -491,10 +496,7 @@ impl AgentSetups {
     }
 
     pub fn note_submit(&self, terminal: TerminalId) {
-        let (awaiting, watching) = {
-            let state = lock(&self.shared.state);
-            (state.awaiting, state.watching)
-        };
+        let (awaiting, watching) = self.checks_wanted();
         if !awaiting && !watching {
             return;
         }
@@ -502,6 +504,24 @@ impl AgentSetups {
         if awaiting {
             delay = self.submit_delay;
         }
+        self.schedule_check(terminal, delay);
+    }
+
+    /// The check of a terminal whose shell left its prompt, typed line or not, so an agent resumed at launch is checked too. Late enough that a slow start gets no notice.
+    pub fn note_program(&self, terminal: TerminalId) {
+        let (awaiting, watching) = self.checks_wanted();
+        if !awaiting && !watching {
+            return;
+        }
+        self.schedule_check(terminal, self.program_delay);
+    }
+
+    fn checks_wanted(&self) -> (bool, bool) {
+        let state = lock(&self.shared.state);
+        (state.awaiting, state.watching)
+    }
+
+    fn schedule_check(&self, terminal: TerminalId, delay: Duration) {
         let Some(timer) = &self.timer else {
             return;
         };
@@ -725,6 +745,7 @@ mod tests {
         on_change: Box<dyn Fn(AgentSetupView) + Send + Sync>,
         submit_delay: Duration,
         not_loaded_delay: Duration,
+        program_delay: Duration,
     ) -> AgentSetups {
         let is_on_flag = Arc::clone(&switch.on);
         let turn_on_flag = Arc::clone(&switch.on);
@@ -747,6 +768,7 @@ mod tests {
             host,
             submit_delay,
             not_loaded_delay,
+            program_delay,
         );
         setups
     }
@@ -770,6 +792,7 @@ mod tests {
             Box::new(|_| {}),
             SUBMIT_CHECK_DELAY,
             NOT_LOADED_DELAY,
+            PROGRAM_CHECK_DELAY,
         );
         Fixture {
             environment,
@@ -794,6 +817,7 @@ mod tests {
             switch,
             foreground_commands,
             on_change,
+            Duration::ZERO,
             Duration::ZERO,
             Duration::ZERO,
         );
@@ -1140,6 +1164,21 @@ mod tests {
             }
         }
         noting.join().unwrap();
+    }
+
+    #[test]
+    fn a_resumed_agent_that_never_reported_gets_the_notice_with_no_line_typed() {
+        let environment = environment();
+        let switch = switch(true);
+        let checked: Arc<Mutex<Vec<TerminalId>>> = Arc::default();
+        let (setups, views) = start_timed(&environment, &switch, running_claude(&checked));
+        let id = terminal("one");
+
+        setups.note_program(id.clone());
+
+        let notice = next_not_loaded_covering(&views, &id);
+        let product_name = environment.agent.setup.product_name;
+        assert_eq!(notice.text, not_loaded_text(product_name));
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub struct Options {
     pub storage: Box<dyn Storage>,
     /// The `restoreOnLaunch` setting: when false, the saved terminals are not reopened.
     pub restore_on_launch: bool,
+    /// The `agentActivity` setting: when false, restored terminals open as plain shells and resume no agent.
+    pub agent_activity: bool,
 }
 
 /// The owner of the arrangement: it applies what the window asks for and what the runtime and the hooks report.
@@ -51,6 +53,8 @@ pub struct Workspace {
     started: BTreeSet<TerminalId>,
     raw_titles: BTreeMap<TerminalId, String>,
     sessions: AgentSessions,
+    /// The terminals whose shell has left its prompt for a running program.
+    busy: BTreeSet<TerminalId>,
     panels: Panels,
     refocus: u64,
     focus_count: u64,
@@ -110,6 +114,7 @@ impl Workspace {
             started: BTreeSet::new(),
             raw_titles: BTreeMap::new(),
             sessions: AgentSessions::default(),
+            busy: BTreeSet::new(),
             panels: default_panels(),
             refocus: 0,
             focus_count: 0,
@@ -169,7 +174,7 @@ impl Workspace {
         deadlines.into_iter().flatten().min()
     }
 
-    /// Forgets restored sessions whose agent never started again, deletes expired logs once a day, and writes the save once it is due.
+    /// Settles restored sessions whose agent never started again, deletes expired logs once a day, and writes the save once it is due.
     pub fn tick(&mut self, now_ms: u64) {
         let sweep_is_due = self.sweep_due.is_some_and(|due| due <= now_ms);
         if !self.frozen && sweep_is_due {
@@ -177,7 +182,7 @@ impl Workspace {
         }
         let expiry = self.sessions.next_expiry();
         let expired = expiry.is_some_and(|expiry| expiry <= now_ms);
-        if expired && self.sessions.drop_expired(now_ms) {
+        if expired && self.sessions.settle_expired(now_ms, &self.busy) {
             self.schedule_save(now_ms);
         }
         let due = self.save.due().is_some_and(|due| due <= now_ms);
@@ -247,10 +252,23 @@ impl Workspace {
             }
             RuntimeReport::Exited { id, .. } => self.terminal_exited(&id, &mut out),
             RuntimeReport::Titled { id, title } => self.titled(&id, title, now_ms),
+            RuntimeReport::PromptChanged { id, at_prompt } => self.prompt_changed(&id, at_prompt),
             RuntimeReport::Submitted { .. } | RuntimeReport::Answer { .. } => {}
         }
         self.finish(now_ms, &mut out);
         out
+    }
+
+    fn prompt_changed(&mut self, terminal: &TerminalId, at_prompt: bool) {
+        if !self.holds(terminal) {
+            return;
+        }
+        if at_prompt {
+            self.busy.remove(terminal);
+            self.sessions.forget_unheard(terminal);
+        } else {
+            self.busy.insert(terminal.clone());
+        }
     }
 
     pub fn hook(&mut self, event: HookEvent, now_ms: u64) -> Vec<Outbound> {
@@ -377,6 +395,7 @@ impl Workspace {
             self.publish_agent_map(change, out);
         }
         self.started.remove(terminal);
+        self.busy.remove(terminal);
         self.sessions.forget(terminal);
         self.directories.remove(terminal);
         self.raw_titles.remove(terminal);

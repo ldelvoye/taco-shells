@@ -9,7 +9,7 @@ use crossbeam_channel::{Receiver, bounded, unbounded};
 use futures::channel::mpsc;
 use taco_agents::HARNESSES;
 use taco_identity::{CURRENT, config_directory};
-use taco_protocol::{ConfigFile, HarnessId, RuntimeCommand, RuntimeReport};
+use taco_protocol::{ConfigFile, HarnessId, RuntimeCommand};
 use taco_services::{
     AgentMenuAction, config_file_path, focus_port_path, plugin_directory_path, read_config_files,
 };
@@ -173,6 +173,7 @@ fn workspace_options(directory: &Path, config: &Config) -> Options {
         new_terminal_id: Box::new(new_terminal_id),
         storage: Box::new(storage),
         restore_on_launch: config.settings.restore_on_launch,
+        agent_activity: config.settings.agent_activity,
     }
 }
 
@@ -203,7 +204,7 @@ fn forward_runtime_events(events: Receiver<RuntimeEvent>, hosts: Hosts, window: 
                 RuntimeEvent::Report(report) => {
                     let for_services = report.clone();
                     hosts.workspace.runtime_report(report);
-                    tell_services(&hosts.services, &for_services);
+                    hosts.services.runtime_reported(&for_services);
                 }
                 RuntimeEvent::Died { reason } => hosts.workspace.runtime_died(reason),
             }
@@ -212,13 +213,5 @@ fn forward_runtime_events(events: Receiver<RuntimeEvent>, hosts: Hosts, window: 
     let spawned = spawn_supervised("runtime events", EVENTS_STOPPED, window, forward);
     if let Err(error) = spawned {
         eprintln!("the runtime's reports have no thread to go through: {error}");
-    }
-}
-
-fn tell_services(services: &ServicesHost, report: &RuntimeReport) {
-    match report {
-        RuntimeReport::Submitted { id, .. } => services.submitted(id.clone()),
-        RuntimeReport::Exited { id, .. } => services.exited(id),
-        _ => {}
     }
 }

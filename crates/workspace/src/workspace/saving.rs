@@ -45,7 +45,7 @@ impl Workspace {
 
     pub(super) fn write_save(&mut self, now_ms: u64) {
         if !self.frozen {
-            self.sessions.drop_expired(now_ms);
+            self.sessions.settle_expired(now_ms, &self.busy);
             let saved = self.saved_now();
             self.save.want(saved);
         }
@@ -127,9 +127,13 @@ impl Workspace {
         &mut self,
         terminal: &TerminalId,
         directory: Option<String>,
-        agent: Option<AgentSession>,
+        saved_agent: Option<AgentSession>,
         now_ms: u64,
     ) -> ShellStart {
+        let mut agent = None;
+        if self.options.agent_activity {
+            agent = saved_agent;
+        }
         let shell = match &agent {
             Some(agent) => resume_start(agent),
             None => ShellStart {

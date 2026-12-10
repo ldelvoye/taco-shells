@@ -180,6 +180,7 @@ fn options_on(disk: &Disk, first_id: usize) -> Options {
         }),
         storage: Box::new(disk.clone()),
         restore_on_launch: true,
+        agent_activity: true,
     }
 }
 

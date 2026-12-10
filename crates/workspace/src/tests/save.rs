@@ -1,6 +1,7 @@
 use taco_protocol::{ActivityRequest, TabGroupId, TerminalId, WorkspaceRequest};
 
 use crate::sessions::PROVISIONAL_MS;
+use crate::workspace::SWEEP_EVERY_MS;
 
 use super::*;
 
@@ -222,6 +223,71 @@ fn a_restored_agent_that_never_starts_again_is_forgotten_and_one_that_does_is_ke
     let saved = disk.text().unwrap();
     assert!(saved.contains(SESSION), "confirmed by its start");
     assert!(!saved.contains("223e4567"), "never started again");
+}
+
+#[test]
+fn a_silent_restored_agent_is_kept_while_a_program_holds_its_terminal_and_forgotten_at_the_prompt()
+{
+    let disk = Disk::holding(RESTORED_FILE);
+    let (mut workspace, _) = launched(&disk);
+    let prompt = |at_prompt: bool| RuntimeReport::PromptChanged {
+        id: id("t3"),
+        at_prompt,
+    };
+    workspace.runtime_report(prompt(false), 0);
+
+    let mut now = 0;
+    for _ in 0..10 {
+        let due = workspace.next_deadline().unwrap();
+        if due >= SWEEP_EVERY_MS {
+            break;
+        }
+        now = due;
+        workspace.tick(due);
+    }
+    assert_eq!(
+        workspace.next_deadline(),
+        Some(SWEEP_EVERY_MS),
+        "only the daily sweep is left"
+    );
+    let kept = disk.text().unwrap();
+    assert!(kept.contains("223e4567"), "kept while its program runs");
+    assert!(
+        !kept.contains("123e4567"),
+        "the idle terminal's is forgotten"
+    );
+
+    workspace.runtime_report(prompt(true), now);
+    let due = workspace.next_deadline().unwrap();
+    workspace.tick(due);
+    let forgotten = disk.text().unwrap();
+    assert!(!forgotten.contains("223e4567"), "the prompt is back");
+}
+
+#[test]
+fn a_launch_with_agent_activity_off_resumes_nothing_and_drops_the_saved_sessions() {
+    let disk = Disk::holding(RESTORED_FILE);
+    let mut workspace = Workspace::new(Options {
+        agent_activity: false,
+        ..options_on(&disk, 0)
+    });
+    let starts = opened(&workspace.start(0));
+    workspace.flush(0);
+
+    let shells: Vec<(Option<String>, Option<String>)> = starts
+        .iter()
+        .map(|start| (start.directory.clone(), start.command.clone()))
+        .collect();
+    assert_eq!(
+        shells,
+        vec![
+            (Some("/Users/me/code/tacos".into()), None),
+            (Some("/Users/me/code/tacos/docs".into()), None),
+            (Some("/Users/me".into()), None),
+            (None, None),
+        ]
+    );
+    assert!(!disk.text().unwrap().contains("sessionId"));
 }
 
 #[test]
