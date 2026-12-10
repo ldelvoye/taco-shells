@@ -262,6 +262,7 @@ pub(crate) fn stand_in_workspace() -> Workspace {
         new_terminal_id: Box::new(new_terminal_id),
         storage: Box::new(Memory::default()),
         restore_on_launch: true,
+        agent_activity: true,
     };
     Workspace::new(options)
 }

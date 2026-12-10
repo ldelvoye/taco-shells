@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
-use taco_protocol::{ConfigFile, HarnessId, RuntimeAnswer, RuntimeQuery, TerminalId};
+use taco_protocol::{
+    ConfigFile, HarnessId, RuntimeAnswer, RuntimeQuery, RuntimeReport, TerminalId,
+};
 use taco_services::{
     AgentMenuAction, AgentSetups, AgentSetupsHost, ConfigChange, ConfigStore, ConfigWriter,
     HookListener, ListenerEvent, Refusal, UpdateEvent, Updater, UpdaterHost, config_file_path,
@@ -45,6 +47,7 @@ enum ServicesCommand {
     CheckForUpdate,
     AppActivated,
     Submitted(TerminalId),
+    ProgramStarted(TerminalId),
     Exited(TerminalId),
     Stop,
     #[cfg(test)]
@@ -383,6 +386,7 @@ fn handle(services: &ServicesThread, command: ServicesCommand) {
             setups.refresh();
         }
         ServicesCommand::Submitted(terminal) => setups.note_submit(terminal),
+        ServicesCommand::ProgramStarted(terminal) => setups.note_program(terminal),
         ServicesCommand::Exited(terminal) => setups.note_exit(&terminal),
         // serve handles these two itself.
         ServicesCommand::Stop => {}
@@ -515,8 +519,25 @@ impl ServicesHost {
         }
     }
 
+    /// The runtime's reports the services follow: a submitted line, a program taking a terminal, and an exit.
+    pub fn runtime_reported(&self, report: &RuntimeReport) {
+        match report {
+            RuntimeReport::Submitted { id, .. } => self.submitted(id.clone()),
+            RuntimeReport::PromptChanged {
+                id,
+                at_prompt: false,
+            } => self.program_started(id.clone()),
+            RuntimeReport::Exited { id, .. } => self.exited(id),
+            _ => {}
+        }
+    }
+
     pub fn submitted(&self, terminal: TerminalId) {
         self.post(ServicesCommand::Submitted(terminal));
+    }
+
+    pub fn program_started(&self, terminal: TerminalId) {
+        self.post(ServicesCommand::ProgramStarted(terminal));
     }
 
     pub fn exited(&self, terminal: &TerminalId) {
@@ -576,7 +597,7 @@ mod tests {
 
     use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
     use futures::channel::mpsc::UnboundedReceiver;
-    use taco_protocol::{ConfigFile, HarnessId, TerminalId};
+    use taco_protocol::{ConfigFile, HarnessId, RuntimeReport, TerminalId};
     use taco_services::{AgentMenuAction, ConfigStore, ConfigWriter, config_file_path};
     use taco_settings::{Config, ConfigTexts, SettingChange, resolve_config};
 
@@ -690,6 +711,7 @@ mod tests {
             ServicesCommand::SetSystemDark(_) => "system dark",
             ServicesCommand::AppActivated => "app activated",
             ServicesCommand::Submitted(_) => "submitted",
+            ServicesCommand::ProgramStarted(_) => "program started",
             ServicesCommand::Exited(_) => "exited",
             _ => "unexpected",
         }
@@ -741,11 +763,12 @@ mod tests {
         assert_at_once("the system's appearance", || host.set_system_dark(true));
         assert_at_once("an activation", || host.app_activated());
         assert_at_once("a submit", || host.submitted(shell.clone()));
+        assert_at_once("a program", || host.program_started(shell.clone()));
         assert_at_once("an exit", || host.exited(&shell));
 
         let stopping = host.clone();
         let stopper = thread::spawn(move || stopping.stop());
-        wait_until_queued(&commands, 8);
+        wait_until_queued(&commands, 9);
         thread::sleep(Duration::from_millis(50));
         assert!(
             !stopper.is_finished(),
@@ -767,12 +790,53 @@ mod tests {
             "system dark",
             "app activated",
             "submitted",
+            "program started",
             "exited",
         ];
         assert_eq!(*recorded.lock().unwrap(), expected);
 
         assert_at_once("a call after the stop", || host.apply_update());
         thread::sleep(Duration::from_millis(100));
+        assert_eq!(*recorded.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_submitted_line_a_program_taking_a_terminal_and_an_exit_are_the_reports_the_services_get() {
+        let (commands, inbox) = unbounded();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recording = Arc::clone(&recorded);
+        let handle = move |command: ServicesCommand| {
+            let label = label_of(&command);
+            let mut labels = recording.lock().unwrap();
+            labels.push(label);
+        };
+        let no_store = Arc::new(Mutex::new(None));
+        let no_writer = Arc::new(Mutex::new(None));
+        let host = host_serving(commands, inbox, handle, no_store, no_writer);
+
+        let id = terminal("terminal-1");
+        let reports = [
+            RuntimeReport::PromptChanged {
+                id: id.clone(),
+                at_prompt: true,
+            },
+            RuntimeReport::Submitted { id: id.clone() },
+            RuntimeReport::PromptChanged {
+                id: id.clone(),
+                at_prompt: false,
+            },
+            RuntimeReport::Titled {
+                id: id.clone(),
+                title: "vim".to_string(),
+            },
+            RuntimeReport::Exited { id, code: 0 },
+        ];
+        for report in &reports {
+            host.runtime_reported(report);
+        }
+        host.stop();
+
+        let expected = ["submitted", "program started", "exited"];
         assert_eq!(*recorded.lock().unwrap(), expected);
     }
 
