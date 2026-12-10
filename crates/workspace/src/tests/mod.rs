@@ -31,6 +31,7 @@ struct Disk {
     terminal_files: Arc<Mutex<Vec<String>>>,
     written: Arc<Mutex<BTreeMap<SessionKey, u64>>>,
     agent_map: Arc<Mutex<Option<String>>>,
+    kept_swept_before: Arc<Mutex<Option<u64>>>,
 }
 
 impl Disk {
@@ -50,6 +51,10 @@ impl Disk {
 
     fn fail(&self, failing: bool) {
         *self.failing.lock().unwrap() = failing;
+    }
+
+    fn kept_swept_before(&self) -> Option<u64> {
+        *self.kept_swept_before.lock().unwrap()
     }
 
     fn set_written(&self, session: &SessionKey, at_ms: u64) {
@@ -151,6 +156,10 @@ impl Storage for Disk {
         }
         *self.agent_map.lock().unwrap() = Some(text.to_string());
         true
+    }
+
+    fn sweep_kept(&mut self, before_ms: u64) {
+        *self.kept_swept_before.lock().unwrap() = Some(before_ms);
     }
 }
 

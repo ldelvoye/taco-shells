@@ -41,6 +41,11 @@ pub fn line_of(entry: &ActivityEntry) -> Option<String> {
     serde_json::to_string(entry).ok()
 }
 
+pub(crate) fn is_entry(line: &str) -> bool {
+    let parsed = serde_json::from_str::<ActivityEntry>(line);
+    parsed.is_ok()
+}
+
 fn is_step(entry: &ActivityEntry) -> bool {
     matches!(entry.kind, ActivityKind::Step { .. })
 }
