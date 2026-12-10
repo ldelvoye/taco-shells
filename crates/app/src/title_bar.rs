@@ -2,6 +2,7 @@ use gpui::{
     AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Styled, Window, div, img, px,
 };
+use taco_host::tilde::with_home_as_tilde;
 use taco_identity::CURRENT;
 use taco_protocol::DrawnState;
 use taco_rules::{selected_terminal, waiting_count};
@@ -89,17 +90,6 @@ fn place_line(drawn: &DrawnState) -> Option<String> {
     Some(format!("{shown} · {THIS_MACHINE}"))
 }
 
-fn with_home_as_tilde(directory: &str, home: &str) -> String {
-    let Some(rest) = directory.strip_prefix(home) else {
-        return directory.to_string();
-    };
-    let is_inside = rest.is_empty() || rest.starts_with('/');
-    if !is_inside {
-        return directory.to_string();
-    }
-    format!("~{rest}")
-}
-
 fn waiting_pill(drawn: &DrawnState, look: &Look) -> AnyElement {
     let count = waiting_count(&drawn.agent_rows);
     if count == 0 {
@@ -136,23 +126,4 @@ fn traffic_light_stand_ins(look: &Look) -> Vec<Div> {
             .bg(look.strong_veil)
     });
     lights.collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::with_home_as_tilde;
-
-    #[test]
-    fn only_the_home_folder_and_what_is_inside_it_become_a_tilde() {
-        let home = "/Users/lucas";
-        let cases = [
-            ("/Users/lucas", "~"),
-            ("/Users/lucas/code/sentry", "~/code/sentry"),
-            ("/Users/lucasx/code", "/Users/lucasx/code"),
-            ("/workspace/sentry", "/workspace/sentry"),
-        ];
-        for (directory, shown) in cases {
-            assert_eq!(with_home_as_tilde(directory, home), shown, "{directory}");
-        }
-    }
 }
