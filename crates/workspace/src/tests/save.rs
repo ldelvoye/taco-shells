@@ -1,4 +1,4 @@
-use taco_protocol::{ActivityRequest, TabGroupId, TerminalId, WorkspaceRequest};
+use taco_protocol::{ActivityRequest, FindAsk, TabGroupId, TerminalId, WorkspaceRequest};
 
 use crate::sessions::PROVISIONAL_MS;
 use crate::workspace::SWEEP_EVERY_MS;
@@ -315,4 +315,76 @@ fn a_restore_keeps_ids_apart_opens_the_selected_group_and_falls_back_to_one_fres
     });
     let starts = opened(&workspace.start(0));
     assert_eq!(starts.len(), 1);
+}
+
+fn notice_line(workspace: &Workspace) -> Option<String> {
+    let notice = workspace.drawn().notice?;
+    let first = notice.lines.first()?;
+    Some(first.clone())
+}
+
+#[test]
+fn an_older_build_says_once_what_it_could_not_read() {
+    let newer_save = r#"{"version":3,"rows":[]}"#;
+    let newer_map = r#"{"version":4}"#;
+    let newer_state = r#"{"version":2}"#;
+    let save_only = "Version 1.0.0 is older than the one that last ran here. It can't read your saved terminals, so it opened a fresh one.";
+    let session_only = "Version 1.0.0 is older than the one that last ran here. It can't read this session's current task and Shared list, so they start empty.";
+
+    let disk = Disk::holding(newer_save);
+    *disk.agent_map.lock().unwrap() = Some(newer_map.to_string());
+    let (workspace, _) = launched(&disk);
+    let notice = workspace.drawn().notice.expect("both files are newer");
+    assert_eq!(notice.title, "You're running an older Taco Shells");
+    let both = [
+        "Version 1.0.0 is older than the one that last ran here. It can't read your saved terminals or agent map, so both start fresh.",
+        "Nothing was deleted: the newer files are kept in ~/.taco-shells/kept for 30 days.",
+    ];
+    assert_eq!(notice.lines, both);
+
+    let disk = Disk::holding(newer_save);
+    let (workspace, _) = launched(&disk);
+    assert_eq!(notice_line(&workspace).as_deref(), Some(save_only));
+
+    let disk = Disk::holding(RESTORED_FILE);
+    disk.states
+        .lock()
+        .unwrap()
+        .insert(key(SESSION), newer_state.to_string());
+    let (mut workspace, _) = launched(&disk);
+    assert_eq!(notice_line(&workspace), None);
+    agent_starts(&mut workspace, "t1");
+    assert_eq!(notice_line(&workspace).as_deref(), Some(session_only));
+
+    let disk = Disk::holding(newer_save);
+    disk.states
+        .lock()
+        .unwrap()
+        .insert(key(SESSION), newer_state.to_string());
+    let (mut workspace, _) = launched(&disk);
+    agent_starts(&mut workspace, "t1");
+    assert_eq!(notice_line(&workspace).as_deref(), Some(save_only));
+
+    let unknown_peer = r#"{"version":3,"map":{"agents":[],"talks":[{"terminal":"t1","peer":{"Elsewhere":"x"},"messages":[]}],"ticks":{}}}"#;
+    let disk = Disk::holding("not json");
+    *disk.agent_map.lock().unwrap() = Some(unknown_peer.to_string());
+    let (workspace, _) = launched(&disk);
+    assert_eq!(workspace.drawn().notice, None);
+
+    let disk = Disk::holding(RESTORED_FILE);
+    disk.states
+        .lock()
+        .unwrap()
+        .insert(key(OTHER_SESSION), newer_state.to_string());
+    let (workspace, _) = launched(&disk);
+    let ask = FindAsk::Search {
+        text: "tacos".into(),
+    };
+    workspace.find(None, ask);
+    assert_eq!(workspace.drawn().notice, None);
+    let states = disk.states.lock().unwrap();
+    assert_eq!(
+        states.get(&key(OTHER_SESSION)).map(String::as_str),
+        Some(newer_state)
+    );
 }

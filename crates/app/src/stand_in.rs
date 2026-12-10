@@ -265,6 +265,8 @@ pub(crate) fn stand_in_workspace() -> Workspace {
         storage: Box::new(Memory::default()),
         restore_on_launch: true,
         agent_activity: true,
+        version: "1.0.0".to_string(),
+        kept_folder: "~/.taco-shells/kept".to_string(),
     };
     Workspace::new(options)
 }

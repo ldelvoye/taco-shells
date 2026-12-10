@@ -88,6 +88,7 @@ mod tests {
             default_agent_name: String::new(),
             panels: default_panels(),
             problem: None,
+            notice: None,
             started,
         }
     }

@@ -256,6 +256,7 @@ pub fn nothing_drawn() -> DrawnState {
         default_agent_name: String::new(),
         panels: default_panels(),
         problem: None,
+        notice: None,
         started: BTreeSet::new(),
     }
 }
@@ -455,6 +456,8 @@ mod tests {
             storage: Box::new(Nowhere),
             restore_on_launch: false,
             agent_activity: true,
+            version: "1.0.0".to_string(),
+            kept_folder: "~/.taco-shells/kept".to_string(),
         };
         let host = WorkspaceHost::start(options, commands.clone(), window);
 
@@ -487,6 +490,8 @@ mod tests {
             storage: Box::new(Nowhere),
             restore_on_launch: false,
             agent_activity: true,
+            version: "1.0.0".to_string(),
+            kept_folder: "~/.taco-shells/kept".to_string(),
         };
         let host = WorkspaceHost::start(options, Commands::default(), window);
         // a call that blocks until the thread is through what came before, so the first terminal is published
@@ -582,6 +587,8 @@ mod tests {
             storage: Box::new(Nowhere),
             restore_on_launch: false,
             agent_activity: true,
+            version: "1.0.0".to_string(),
+            kept_folder: "~/.taco-shells/kept".to_string(),
         };
         let host = WorkspaceHost::start(options, Commands::default(), window);
         let terminal = TerminalId("t1".into());
@@ -684,6 +691,8 @@ mod tests {
             storage: Box::new(BreaksOnSave(saves.clone())),
             restore_on_launch: false,
             agent_activity: true,
+            version: "1.0.0".to_string(),
+            kept_folder: "~/.taco-shells/kept".to_string(),
         };
         let host = WorkspaceHost::start(options, Commands::default(), window);
 

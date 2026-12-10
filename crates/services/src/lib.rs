@@ -38,6 +38,7 @@ pub use hook_listener::{
     MapQuestion, OnDelivered, Question, QuestionKind,
 };
 pub use live_sessions::live_sessions;
+pub use mac::app_version;
 pub use plugin_folder::refresh_plugin_folder;
 pub use settings_edit::PluginDirsEdit;
 pub use updater::{UpdateEvent, Updater, UpdaterHost};

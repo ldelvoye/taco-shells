@@ -93,4 +93,12 @@ pub struct DrawnState {
     pub default_agent_name: String,
     pub panels: Panels,
     pub problem: Option<String>,
+    pub notice: Option<Notice>,
+}
+
+/// A card the workspace asks the window to show, which the user can dismiss.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Notice {
+    pub title: String,
+    pub lines: Vec<String>,
 }

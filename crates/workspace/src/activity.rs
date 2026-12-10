@@ -5,11 +5,12 @@ use taco_protocol::{
 };
 
 use crate::asking::{context_text, nudge_text};
-use crate::board::SessionBoard;
+use crate::board::{SessionBoard, read_state};
 use crate::history::{History, SessionKey, shown_entry};
 use crate::log::{Log, line_of};
 use crate::outbound::Outbound;
 use crate::storage::Storage;
+use crate::stored::Stored;
 
 mod expiry;
 mod panel;
@@ -29,6 +30,7 @@ pub(crate) struct Activity {
     subagents: BTreeMap<SessionKey, BTreeMap<String, String>>,
     /// The terminal Agent Activity shows; it is sent each entry as it is logged.
     watched: Option<TerminalId>,
+    newer_state: bool,
 }
 
 /// Where a hook call lands: its terminal, its session, and the session the terminal's agent is on.
@@ -42,13 +44,23 @@ pub(crate) struct Landing<'a> {
 // A session's board is read from its state file the first time it is needed.
 fn loaded_board<'a>(
     boards: &'a mut BTreeMap<SessionKey, SessionBoard>,
+    newer_state: &mut bool,
     storage: &dyn Storage,
     session: &SessionKey,
 ) -> &'a mut SessionBoard {
     let entry = boards.entry(session.clone());
     entry.or_insert_with(|| {
-        let text = storage.read_state(session);
-        SessionBoard::from_text(text)
+        let Some(text) = storage.read_state(session) else {
+            return SessionBoard::default();
+        };
+        match read_state(&text) {
+            Stored::Read(board) => board,
+            Stored::Newer => {
+                *newer_state = true;
+                SessionBoard::default()
+            }
+            Stored::Unreadable => SessionBoard::default(),
+        }
     })
 }
 
@@ -89,6 +101,10 @@ fn write_board(storage: &mut dyn Storage, session: &SessionKey, board: &SessionB
 }
 
 impl Activity {
+    pub(crate) fn found_newer_state(&self) -> bool {
+        self.newer_state
+    }
+
     pub(crate) fn session_context(
         &mut self,
         storage: &mut dyn Storage,
@@ -115,7 +131,7 @@ impl Activity {
         if source != StartSource::Compacted {
             return None;
         }
-        let board = loaded_board(&mut self.boards, storage, session);
+        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, session);
         let mut now = None;
         if let Some(line) = &board.now {
             now = Some(line.text.clone());
@@ -196,7 +212,7 @@ impl Activity {
         } = landing;
         let joined = self.history_of(terminal).start(session);
         self.lift_cleared_mark(storage, session);
-        let board = loaded_board(&mut self.boards, storage, session);
+        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, session);
         let known_cwd = board.cwd.as_deref() == Some(cwd);
         if !known_cwd {
             board.cwd = Some(cwd.to_string());
@@ -213,7 +229,7 @@ impl Activity {
     }
 
     fn lift_cleared_mark(&mut self, storage: &mut dyn Storage, session: &SessionKey) {
-        let board = loaded_board(&mut self.boards, storage, session);
+        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, session);
         if board.cleared_ms.is_none() {
             return;
         }
@@ -236,7 +252,7 @@ impl Activity {
             return;
         };
         let cleared = before.session.clone();
-        let board = loaded_board(&mut self.boards, storage, &cleared);
+        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, &cleared);
         board.cleared_ms = Some(now_ms);
         write_board(storage, &cleared, board);
     }

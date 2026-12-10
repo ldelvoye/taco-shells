@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use gpui::{Context, Div, ParentElement, StatefulInteractiveElement, Styled, div, px};
+use gpui::{Context, Div, FontWeight, ParentElement, StatefulInteractiveElement, Styled, div, px};
+use taco_protocol::Notice;
 
 use crate::look::Look;
 use crate::parts::{bordered_button, close_button, element_id};
@@ -25,6 +26,7 @@ pub enum Dismissal {
     /// Every config problem, as one text.
     Config(String),
     Problem(String),
+    Notice(String),
     /// The ready update's version, and why it could not be applied, if it could not.
     Update {
         version: String,
@@ -40,29 +42,44 @@ pub enum BannerAction {
 /// One card over the middle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Banner {
+    pub title: Option<String>,
     pub lines: Vec<String>,
     pub action: Option<BannerAction>,
     /// None for a card that stays until its cause goes, the runtime's death.
     pub dismissal: Option<Dismissal>,
 }
 
-/// The cards to show, in a fixed order: the workspace's problem, the config's, the services', then a ready update.
+/// The cards to show, in a fixed order: the workspace's problem, the workspace's notice, the config's, the services', then a ready update.
 pub fn banners_of(
     notices: &Notices,
     workspace_problem: Option<&str>,
+    workspace_notice: Option<&Notice>,
     dismissed: &HashSet<Dismissal>,
 ) -> Vec<Banner> {
     let mut banners = Vec::new();
     if let Some(problem) = workspace_problem {
         banners.push(Banner {
+            title: None,
             lines: vec![problem.to_string()],
             action: None,
             dismissal: None,
         });
     }
+    if let Some(notice) = workspace_notice {
+        let mut texts = vec![notice.title.clone()];
+        texts.extend(notice.lines.iter().cloned());
+        let signature = texts.join("\n");
+        banners.push(Banner {
+            title: Some(notice.title.clone()),
+            lines: notice.lines.clone(),
+            action: None,
+            dismissal: Some(Dismissal::Notice(signature)),
+        });
+    }
     if !notices.config_problems.is_empty() {
         let signature = notices.config_problems.join("\n");
         banners.push(Banner {
+            title: None,
             lines: notices.config_problems.clone(),
             action: None,
             dismissal: Some(Dismissal::Config(signature)),
@@ -70,6 +87,7 @@ pub fn banners_of(
     }
     for problem in &notices.problems {
         banners.push(Banner {
+            title: None,
             lines: vec![problem.clone()],
             action: None,
             dismissal: Some(Dismissal::Problem(problem.clone())),
@@ -100,6 +118,7 @@ fn update_banner(version: &str, problem: Option<&str>) -> Banner {
         problem: problem.map(str::to_string),
     };
     Banner {
+        title: None,
         lines,
         action,
         dismissal: Some(dismissal),
@@ -143,8 +162,15 @@ fn filled(
     look: &Look,
     cx: &mut Context<WindowView>,
 ) -> Div {
-    let lines = banner.lines.iter().map(|line| div().child(line.clone()));
-    let text = div().flex().flex_col().flex_1().min_w_0().children(lines);
+    let mut rows = Vec::new();
+    if let Some(title) = &banner.title {
+        let heading = div().font_weight(FontWeight::SEMIBOLD).child(title.clone());
+        rows.push(heading);
+    }
+    for line in &banner.lines {
+        rows.push(div().child(line.clone()));
+    }
+    let text = div().flex().flex_col().flex_1().min_w_0().children(rows);
     let mut line = container.flex().items_center().gap(px(10.)).child(text);
     if let Some(BannerAction::RestartToUpdate) = banner.action {
         let id = element_id("banner-action", index);
@@ -167,6 +193,8 @@ fn filled(
 mod tests {
     use std::collections::HashSet;
 
+    use taco_protocol::Notice;
+
     use super::{BannerAction, Dismissal, Notices, banners_of};
 
     #[test]
@@ -185,9 +213,43 @@ mod tests {
                 problem: None,
             },
         ]);
-        let all_gone = banners_of(&notices, Some("The runtime stopped."), &dismissed);
+        let all_gone = banners_of(&notices, Some("The runtime stopped."), None, &dismissed);
         let kept: Vec<_> = all_gone.iter().map(|banner| banner.lines.clone()).collect();
         assert_eq!(kept, [vec!["The runtime stopped.".to_string()]]);
+
+        let notice = Notice {
+            title: "You're running an older Taco Shells".to_string(),
+            lines: vec!["First line.".to_string(), "Second line.".to_string()],
+        };
+        let fresh_all = banners_of(
+            &notices,
+            Some("The runtime stopped."),
+            Some(&notice),
+            &HashSet::new(),
+        );
+        let placed: Vec<_> = fresh_all
+            .iter()
+            .map(|banner| banner.title.clone())
+            .collect();
+        assert_eq!(placed[0], None);
+        assert_eq!(
+            placed[1].as_deref(),
+            Some("You're running an older Taco Shells")
+        );
+        assert_eq!(fresh_all[1].lines, ["First line.", "Second line."]);
+        assert_eq!(fresh_all[2].lines, ["settings.json: line 4"]);
+        let joined = "You're running an older Taco Shells\nFirst line.\nSecond line.".to_string();
+        assert_eq!(
+            fresh_all[1].dismissal,
+            Some(Dismissal::Notice(joined.clone()))
+        );
+        let notice_dismissed = HashSet::from([Dismissal::Notice(joined)]);
+        let without = banners_of(&notices, None, Some(&notice), &notice_dismissed);
+        let titles: Vec<_> = without
+            .iter()
+            .filter_map(|banner| banner.title.clone())
+            .collect();
+        assert!(titles.is_empty());
 
         let newer = Notices {
             config_problems: vec!["settings.json: line 9".to_string()],
@@ -195,7 +257,7 @@ mod tests {
             update_problem: Some("The update could not be applied.".to_string()),
             ..notices.clone()
         };
-        let back = banners_of(&newer, None, &dismissed);
+        let back = banners_of(&newer, None, None, &dismissed);
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].lines, ["settings.json: line 9"]);
         let update = &back[1];
@@ -210,7 +272,7 @@ mod tests {
             update_problem: Some("The update could not be applied.".to_string()),
             ..notices.clone()
         };
-        let reason_shown = banners_of(&failed, None, &dismissed);
+        let reason_shown = banners_of(&failed, None, None, &dismissed);
         let shown_lines: Vec<_> = reason_shown.iter().map(|banner| &banner.lines).collect();
         let ready_and_why = [
             "Taco Shells 0.27.0 is ready.",
@@ -218,7 +280,7 @@ mod tests {
         ];
         assert_eq!(shown_lines, [&ready_and_why]);
 
-        let fresh = banners_of(&notices, None, &HashSet::new());
+        let fresh = banners_of(&notices, None, None, &HashSet::new());
         let last = fresh.last().unwrap();
         assert_eq!(last.action, Some(BannerAction::RestartToUpdate));
     }
