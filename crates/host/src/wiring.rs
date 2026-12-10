@@ -23,6 +23,7 @@ use crate::runtime_client::{RuntimeClient, RuntimeEvent};
 use crate::services_host::ServicesHost;
 use crate::supervised::spawn_supervised;
 use crate::terminal_settings::send_terminal_settings;
+use crate::tilde::with_home_as_tilde;
 pub use crate::workspace_host::nothing_drawn;
 use crate::workspace_host::{RuntimeCommands, WorkspaceHost, new_terminal_id};
 
@@ -175,12 +176,7 @@ fn workspace_options(directory: &Path, config: &Config) -> Options {
     };
     let version = app_version(&executable);
     let kept_path = directory.join(KEPT_DIRECTORY);
-    let kept_text = kept_path.to_string_lossy();
-    let mut kept_folder = kept_text.to_string();
-    if let Some(home) = std::env::home_dir() {
-        let home_text = home.to_string_lossy();
-        kept_folder = with_home_as_tilde(&kept_text, &home_text);
-    }
+    let kept_folder = shown_folder(&kept_path);
     Options {
         settings_path: settings_path.to_string_lossy().into_owned(),
         keybindings_path: keybindings_path.to_string_lossy().into_owned(),
@@ -193,15 +189,13 @@ fn workspace_options(directory: &Path, config: &Config) -> Options {
     }
 }
 
-fn with_home_as_tilde(directory: &str, home: &str) -> String {
-    let Some(rest) = directory.strip_prefix(home) else {
-        return directory.to_string();
+fn shown_folder(folder: &Path) -> String {
+    let folder_text = folder.to_string_lossy();
+    let Some(home) = std::env::home_dir() else {
+        return folder_text.to_string();
     };
-    let is_inside = rest.is_empty() || rest.starts_with('/');
-    if !is_inside {
-        return directory.to_string();
-    }
-    format!("~{rest}")
+    let home_text = home.to_string_lossy();
+    with_home_as_tilde(&folder_text, &home_text)
 }
 
 fn plugin_entries(directory: &Path) -> Vec<ListEntry> {
