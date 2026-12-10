@@ -58,7 +58,9 @@ Each row running an agent carries a small mark: a turning ring while it works, a
 
 Quit Taco Shells and open it again, and your terminals come back as you left them: the same rows in the same order, each in its directory, in the same tab groups (with their names, and collapsed or open as they were), with the same row selected and the panels where you put them.
 
-A terminal that was running Claude Code when you quit starts it again with `claude --resume`, in the directory the conversation began in, so the conversation picks up where it stopped. This needs Claude Code set up in Taco Shells, since that is how the app learns which conversation each terminal holds. A terminal where Claude Code had already exited comes back as a plain shell.
+A terminal that was running Claude Code when you quit starts it again with `claude --resume`, in the directory the conversation began in, so the conversation picks up where it stopped. This needs Agent Activity on, since that is how the app learns which conversation each terminal holds: when the app starts with it off, every terminal comes back as a plain shell. A terminal where Claude Code had already exited comes back as a plain shell too.
+
+If a resumed Claude Code does not load the app's plugin, Agent Activity says so for that terminal, and the conversation stays with the terminal for as long as Claude Code keeps running there, so the next launch resumes it again.
 
 Agent Activity comes back with its terminal: the asks, steps, notes and Shared are all kept across a relaunch. A terminal's activity is deleted only when you close that terminal.
 
