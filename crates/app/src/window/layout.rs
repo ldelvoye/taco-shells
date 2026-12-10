@@ -185,7 +185,13 @@ impl WindowView {
             notices = &without_config;
             banners_below = TITLE_BAR_HEIGHT;
         }
-        let banners = banners_of(notices, workspace_problem, &self.dismissed);
+        let workspace_notice = drawn.notice.as_ref();
+        let banners = banners_of(
+            notices,
+            workspace_problem,
+            workspace_notice,
+            &self.dismissed,
+        );
         let mut terminal = div()
             .relative()
             .flex_1()

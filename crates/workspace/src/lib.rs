@@ -7,6 +7,7 @@ mod board;
 mod history;
 mod log;
 mod lookup;
+mod older_build;
 mod outbound;
 mod rows;
 mod save;
@@ -21,5 +22,5 @@ mod tests;
 
 pub use history::SessionKey;
 pub use outbound::Outbound;
-pub use storage::{FileStorage, Storage};
+pub use storage::{FileStorage, KEPT_DIRECTORY, Storage};
 pub use workspace::{Options, Workspace};

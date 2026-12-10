@@ -454,12 +454,9 @@ impl TerminalAgents {
 }
 
 impl AgentMaps {
-    /// The map a saved text holds, with what was running stopped; empty for a text this build cannot read.
-    pub(crate) fn from_saved(text: Option<&str>) -> AgentMaps {
-        let Some(text) = text else {
-            return AgentMaps::default();
-        };
-        let Some(map) = read_stored(text).read() else {
+    /// The map a saved file held, with what was running stopped; empty when none was read.
+    pub(crate) fn from_saved(map: Option<AgentMap>) -> AgentMaps {
+        let Some(map) = map else {
             return AgentMaps::default();
         };
         let AgentMap {
@@ -1543,7 +1540,8 @@ mod tests {
         built.read(&t1, &received(stranger, "ping"), 6_200);
         assert_eq!(built.saved_text().as_deref(), Some(STORED_MAP));
 
-        let mut restored = AgentMaps::from_saved(Some(STORED_MAP));
+        let stored = read_stored(STORED_MAP).read();
+        let mut restored = AgentMaps::from_saved(stored);
         let mut expected = built.shown();
         expected.agents[0].subagents[0].running = false;
         expected.agents[0].subagents[0].stopped_ms = Some(100);
@@ -1566,7 +1564,8 @@ mod tests {
             newer.as_str(),
             unknown_peer.as_str(),
         ] {
-            let empty = AgentMaps::from_saved(Some(unreadable));
+            let read = read_stored(unreadable).read();
+            let empty = AgentMaps::from_saved(read);
             assert_eq!(empty.shown(), AgentMap::default());
         }
         assert_eq!(read_stored(&newer), Stored::Newer);

@@ -168,7 +168,7 @@ impl Activity {
         } = landing;
         let shown_before = self.watched_board(storage, terminal, current_session);
         let at_ms = sharing.at_ms;
-        let board = loaded_board(&mut self.boards, storage, session);
+        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, session);
         let thing = board.share(sharing);
         write_board(storage, session, board);
         self.board_changed(storage, terminal, current_session, shown_before, out);
@@ -191,7 +191,7 @@ impl Activity {
         } = landing;
         let shown_before = self.watched_board(storage, terminal, current_session);
         let holder = self.pull_request_holder(storage, terminal, session, &seen);
-        let board = loaded_board(&mut self.boards, storage, &holder);
+        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, &holder);
         let outcome = board.pull_request_seen(seen, now_ms);
         if outcome == Seen::Nothing {
             return;
@@ -215,7 +215,12 @@ impl Activity {
             return session.clone();
         };
         for shown in history.shown().iter().rev() {
-            let board = loaded_board(&mut self.boards, storage, &shown.session);
+            let board = loaded_board(
+                &mut self.boards,
+                &mut self.newer_state,
+                storage,
+                &shown.session,
+            );
             if board.holds_pull_request(seen.url.as_deref(), seen.number) {
                 return shown.session.clone();
             }
@@ -255,7 +260,7 @@ impl Activity {
             current: current_session,
         } = landing;
         let shown_before = self.watched_board(storage, terminal, current_session);
-        let board = loaded_board(&mut self.boards, storage, session);
+        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, session);
         let line = NowLine {
             session_id: session.session_id.clone(),
             text,

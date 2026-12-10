@@ -1,7 +1,7 @@
 //! The real app: the runtime, the workspace and the services started for the window, and stopped in order at quit.
 
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -11,11 +11,12 @@ use taco_agents::HARNESSES;
 use taco_identity::{CURRENT, config_directory};
 use taco_protocol::{ConfigFile, HarnessId, RuntimeCommand};
 use taco_services::{
-    AgentMenuAction, config_file_path, focus_port_path, plugin_directory_path, read_config_files,
+    AgentMenuAction, app_version, config_file_path, focus_port_path, plugin_directory_path,
+    read_config_files,
 };
 use taco_settings::{Config, KeymapChange, SettingChange, resolve_config};
 use taco_wire::launch::{ListEntry, ShellContext};
-use taco_workspace::{FileStorage, Options};
+use taco_workspace::{FileStorage, KEPT_DIRECTORY, Options};
 
 use crate::ports::{ServicesPort, WindowReceiver, WindowSender};
 use crate::runtime_client::{RuntimeClient, RuntimeEvent};
@@ -167,6 +168,19 @@ fn workspace_options(directory: &Path, config: &Config) -> Options {
     let settings_path = config_file_path(directory, ConfigFile::Settings);
     let keybindings_path = config_file_path(directory, ConfigFile::Keybindings);
     let storage = FileStorage::new(directory.to_path_buf());
+    let found = std::env::current_exe();
+    let executable = match found {
+        Ok(path) => path,
+        Err(_) => PathBuf::new(),
+    };
+    let version = app_version(&executable);
+    let kept_path = directory.join(KEPT_DIRECTORY);
+    let kept_text = kept_path.to_string_lossy();
+    let mut kept_folder = kept_text.to_string();
+    if let Some(home) = std::env::home_dir() {
+        let home_text = home.to_string_lossy();
+        kept_folder = with_home_as_tilde(&kept_text, &home_text);
+    }
     Options {
         settings_path: settings_path.to_string_lossy().into_owned(),
         keybindings_path: keybindings_path.to_string_lossy().into_owned(),
@@ -174,7 +188,20 @@ fn workspace_options(directory: &Path, config: &Config) -> Options {
         storage: Box::new(storage),
         restore_on_launch: config.settings.restore_on_launch,
         agent_activity: config.settings.agent_activity,
+        version,
+        kept_folder,
     }
+}
+
+fn with_home_as_tilde(directory: &str, home: &str) -> String {
+    let Some(rest) = directory.strip_prefix(home) else {
+        return directory.to_string();
+    };
+    let is_inside = rest.is_empty() || rest.starts_with('/');
+    if !is_inside {
+        return directory.to_string();
+    }
+    format!("~{rest}")
 }
 
 fn plugin_entries(directory: &Path) -> Vec<ListEntry> {

@@ -190,6 +190,8 @@ fn options_on(disk: &Disk, first_id: usize) -> Options {
         storage: Box::new(disk.clone()),
         restore_on_launch: true,
         agent_activity: true,
+        version: "1.0.0".to_string(),
+        kept_folder: "~/.taco-shells/kept".to_string(),
     }
 }
 

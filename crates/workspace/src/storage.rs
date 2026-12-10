@@ -18,7 +18,7 @@ const TEMPORARY_FILE: &str = "workspace.json.tmp";
 const AGENT_MAP_FILE: &str = "agent-map.json";
 const AGENT_MAP_TEMPORARY_FILE: &str = "agent-map.json.tmp";
 /// The folder of the config directory that holds copies of stored files this build replaced without being able to read them.
-const KEPT_DIRECTORY: &str = "kept";
+pub const KEPT_DIRECTORY: &str = "kept";
 /// The folder of the config directory that holds one Agent Activity log per agent session.
 pub const ACTIVITY_DIRECTORY: &str = "activity";
 const LOG_SUFFIX: &str = ".jsonl";

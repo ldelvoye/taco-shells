@@ -38,7 +38,7 @@ pub(crate) fn bundle_version(executable: &Path) -> Option<String> {
     Some(version.to_string())
 }
 
-pub(crate) fn app_version(executable: &Path) -> String {
+pub fn app_version(executable: &Path) -> String {
     let found = bundle_version(executable);
     match found {
         Some(version) => version,
