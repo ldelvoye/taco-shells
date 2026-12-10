@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use gpui::{Context, Div, FontWeight, ParentElement, StatefulInteractiveElement, Styled, div, px};
-use taco_protocol::Notice;
+use taco_protocol::OlderBuildCard;
 
 use crate::look::Look;
 use crate::parts::{bordered_button, close_button, element_id};
@@ -26,7 +26,8 @@ pub enum Dismissal {
     /// Every config problem, as one text.
     Config(String),
     Problem(String),
-    Notice(String),
+    /// The older-build card, as its title and lines joined by newlines.
+    OlderBuild(String),
     /// The ready update's version, and why it could not be applied, if it could not.
     Update {
         version: String,
@@ -49,11 +50,11 @@ pub struct Banner {
     pub dismissal: Option<Dismissal>,
 }
 
-/// The cards to show, in a fixed order: the workspace's problem, the workspace's notice, the config's, the services', then a ready update.
+/// The cards to show, in a fixed order: the workspace's problem, the older-build card, the config's, the services', then a ready update.
 pub fn banners_of(
     notices: &Notices,
     workspace_problem: Option<&str>,
-    workspace_notice: Option<&Notice>,
+    older_build: Option<&OlderBuildCard>,
     dismissed: &HashSet<Dismissal>,
 ) -> Vec<Banner> {
     let mut banners = Vec::new();
@@ -65,15 +66,15 @@ pub fn banners_of(
             dismissal: None,
         });
     }
-    if let Some(notice) = workspace_notice {
-        let mut texts = vec![notice.title.clone()];
-        texts.extend(notice.lines.iter().cloned());
+    if let Some(card) = older_build {
+        let mut texts = vec![card.title.clone()];
+        texts.extend(card.lines.iter().cloned());
         let signature = texts.join("\n");
         banners.push(Banner {
-            title: Some(notice.title.clone()),
-            lines: notice.lines.clone(),
+            title: Some(card.title.clone()),
+            lines: card.lines.clone(),
             action: None,
-            dismissal: Some(Dismissal::Notice(signature)),
+            dismissal: Some(Dismissal::OlderBuild(signature)),
         });
     }
     if !notices.config_problems.is_empty() {
@@ -193,7 +194,7 @@ fn filled(
 mod tests {
     use std::collections::HashSet;
 
-    use taco_protocol::Notice;
+    use taco_protocol::OlderBuildCard;
 
     use super::{BannerAction, Dismissal, Notices, banners_of};
 
@@ -217,14 +218,14 @@ mod tests {
         let kept: Vec<_> = all_gone.iter().map(|banner| banner.lines.clone()).collect();
         assert_eq!(kept, [vec!["The runtime stopped.".to_string()]]);
 
-        let notice = Notice {
+        let card = OlderBuildCard {
             title: "You're running an older Taco Shells".to_string(),
             lines: vec!["First line.".to_string(), "Second line.".to_string()],
         };
         let fresh_all = banners_of(
             &notices,
             Some("The runtime stopped."),
-            Some(&notice),
+            Some(&card),
             &HashSet::new(),
         );
         let placed: Vec<_> = fresh_all
@@ -241,10 +242,10 @@ mod tests {
         let joined = "You're running an older Taco Shells\nFirst line.\nSecond line.".to_string();
         assert_eq!(
             fresh_all[1].dismissal,
-            Some(Dismissal::Notice(joined.clone()))
+            Some(Dismissal::OlderBuild(joined.clone()))
         );
-        let notice_dismissed = HashSet::from([Dismissal::Notice(joined)]);
-        let without = banners_of(&notices, None, Some(&notice), &notice_dismissed);
+        let card_dismissed = HashSet::from([Dismissal::OlderBuild(joined)]);
+        let without = banners_of(&notices, None, Some(&card), &card_dismissed);
         let titles: Vec<_> = without
             .iter()
             .filter_map(|banner| banner.title.clone())

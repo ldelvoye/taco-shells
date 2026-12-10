@@ -175,7 +175,7 @@ fn restored(mut subagents: Vec<MapSubagent>, ticks: u64) -> TerminalAgents {
     }
 }
 
-pub(crate) fn read_stored(text: &str) -> Stored<AgentMap> {
+pub(crate) fn read_map(text: &str) -> Stored<AgentMap> {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return Stored::Unreadable;
     };
@@ -196,8 +196,7 @@ pub(crate) fn read_stored(text: &str) -> Stored<AgentMap> {
             };
             Stored::Read(read)
         }
-        newer if newer > MAP_VERSION => Stored::Newer,
-        _ => Stored::Unreadable,
+        other => Stored::unread(other, MAP_VERSION),
     }
 }
 
@@ -701,7 +700,7 @@ mod tests {
         AgentMap, MapMessage, MapPeer, MapSubagent, MapTalk, Peer, Step, TerminalId,
     };
 
-    use super::{AgentMaps, Change, read_stored};
+    use super::{AgentMaps, Change, read_map};
     use crate::stored::Stored;
 
     const STORED_MAP: &str = r#"{"version":3,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null,"finished_tick":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000,"finished_tick":2}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b","terminal_tick":3,"peer_tick":1}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null,"terminal_tick":4,"peer_tick":null}]}],"ticks":{"t1":4,"t2":1}}}"#;
@@ -1540,7 +1539,7 @@ mod tests {
         built.read(&t1, &received(stranger, "ping"), 6_200);
         assert_eq!(built.saved_text().as_deref(), Some(STORED_MAP));
 
-        let stored = read_stored(STORED_MAP).read();
+        let stored = read_map(STORED_MAP).read();
         let mut restored = AgentMaps::from_saved(stored);
         let mut expected = built.shown();
         expected.agents[0].subagents[0].running = false;
@@ -1564,13 +1563,13 @@ mod tests {
             newer.as_str(),
             unknown_peer.as_str(),
         ] {
-            let read = read_stored(unreadable).read();
+            let read = read_map(unreadable).read();
             let empty = AgentMaps::from_saved(read);
             assert_eq!(empty.shown(), AgentMap::default());
         }
-        assert_eq!(read_stored(&newer), Stored::Newer);
-        assert_eq!(read_stored(&older), Stored::Unreadable);
-        assert_eq!(read_stored(&unknown_peer), Stored::Unreadable);
+        assert_eq!(read_map(&newer), Stored::Newer);
+        assert_eq!(read_map(&older), Stored::Unreadable);
+        assert_eq!(read_map(&unknown_peer), Stored::Unreadable);
 
         let mut crowded = AgentMaps::default();
         for number in 0..201 {

@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use taco_agents::{HARNESSES, default_harness, harness_of};
 use taco_protocol::{
-    ActivityRequest, AgentLabel, Arrangement, DrawnState, HarnessId, HookEvent, Panels,
-    RequestReply, RowState, RuntimeCommand, RuntimeReport, TabGroupId, TerminalId, TerminalSize,
-    TerminalStart, WorkspaceRequest,
+    ActivityRequest, AgentLabel, Arrangement, DrawnState, HarnessId, HookEvent, OlderBuildCard,
+    Panels, RequestReply, RowState, RuntimeCommand, RuntimeReport, TabGroupId, TerminalId,
+    TerminalSize, TerminalStart, WorkspaceRequest,
 };
 use taco_rules::{
     add_row, close_row, default_panels, empty_arrangement, locate_row, rename_row,
@@ -12,9 +12,9 @@ use taco_rules::{
 };
 
 use crate::activity::Activity;
-use crate::agent_map::{AgentMaps, Change, read_stored};
+use crate::agent_map::{AgentMaps, Change, read_map};
 use crate::history::SessionKey;
-use crate::older_build::{NewerFiles, older_build_notice};
+use crate::older_build::{NewerFiles, older_build_card};
 use crate::outbound::Outbound;
 use crate::rows::{AgentRows, apply_idle_title, apply_on_screen};
 use crate::save::{SaveScheduler, read_saved};
@@ -76,8 +76,8 @@ pub struct Workspace {
     /// When the logs are next swept; none before the launch's sweep, and for the whole run after a failed restore.
     sweep_due: Option<u64>,
     agent_map: AgentMaps,
-    /// What this run found that a newer build wrote; set once, so the card never changes under the user.
-    older_build: Option<NewerFiles>,
+    /// The card for the first newer files this run found; never updated after, so it does not change under the user.
+    older_build: Option<OlderBuildCard>,
 }
 
 fn agent_labels() -> BTreeMap<HarnessId, AgentLabel> {
@@ -147,11 +147,14 @@ impl Workspace {
         let mut saved_map = None;
         let mut map_is_newer = false;
         if let Some(text) = self.options.storage.read_agent_map() {
-            let outcome = read_stored(&text);
+            let outcome = read_map(&text);
             map_is_newer = matches!(outcome, Stored::Newer);
             saved_map = outcome.read();
         }
         self.agent_map = AgentMaps::from_saved(saved_map);
+        if map_is_newer {
+            self.save_agent_map();
+        }
         self.options.storage.delete_terminal_activity();
         let mut saved = None;
         let mut save_is_newer = false;
@@ -162,12 +165,14 @@ impl Workspace {
             save_is_newer = matches!(outcome, Stored::Newer);
             saved = outcome.read();
         }
-        if map_is_newer || save_is_newer {
-            self.older_build = Some(NewerFiles {
-                save: save_is_newer,
-                agent_map: map_is_newer,
-                session: false,
-            });
+        let found = match (save_is_newer, map_is_newer) {
+            (true, true) => Some(NewerFiles::SaveAndAgentMap),
+            (true, false) => Some(NewerFiles::Save),
+            (false, true) => Some(NewerFiles::AgentMap),
+            (false, false) => None,
+        };
+        if let Some(found) = found {
+            self.older_build = Some(self.card_for(found));
         }
         let restored = match saved {
             Some(saved) => self.restore(saved, now_ms, &mut out),
@@ -230,12 +235,6 @@ impl Workspace {
             }
             (terminal.clone(), shown)
         });
-        let mut notice = None;
-        if let Some(found) = self.older_build {
-            let version = &self.options.version;
-            let kept_folder = &self.options.kept_folder;
-            notice = Some(older_build_notice(found, version, kept_folder));
-        }
         DrawnState {
             revision: self.revision,
             arrangement: self.arrangement.clone(),
@@ -248,8 +247,14 @@ impl Workspace {
             default_agent_name: default_harness().name().to_string(),
             panels: self.panels.clone(),
             problem: self.problem.clone(),
-            notice,
+            older_build: self.older_build.clone(),
         }
+    }
+
+    fn card_for(&self, found: NewerFiles) -> OlderBuildCard {
+        let version = &self.options.version;
+        let kept_folder = &self.options.kept_folder;
+        older_build_card(found, version, kept_folder)
     }
 
     pub fn request(
@@ -496,11 +501,11 @@ impl Workspace {
 
         self.schedule_save(now_ms);
 
-        if self.older_build.is_none() && self.activity.found_newer_state() {
-            self.older_build = Some(NewerFiles {
-                session: true,
-                ..NewerFiles::default()
-            });
+        let kept_newer_states = self
+            .activity
+            .keep_newer_states(self.options.storage.as_mut());
+        if kept_newer_states && self.older_build.is_none() {
+            self.older_build = Some(self.card_for(NewerFiles::Session));
         }
 
         // drawn() carries the current revision, which is the published one's, so equal means unchanged

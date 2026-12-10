@@ -256,7 +256,7 @@ pub fn nothing_drawn() -> DrawnState {
         default_agent_name: String::new(),
         panels: default_panels(),
         problem: None,
-        notice: None,
+        older_build: None,
         started: BTreeSet::new(),
     }
 }
