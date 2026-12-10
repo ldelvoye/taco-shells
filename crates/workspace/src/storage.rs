@@ -6,7 +6,10 @@ use std::time::UNIX_EPOCH;
 
 use taco_protocol::HarnessId;
 
+use crate::agent_map::read_stored;
+use crate::board::read_state;
 use crate::history::SessionKey;
+use crate::log::is_entry;
 use crate::save::read_saved;
 use crate::stored::Stored;
 
@@ -14,8 +17,8 @@ const SAVE_FILE: &str = "workspace.json";
 const TEMPORARY_FILE: &str = "workspace.json.tmp";
 const AGENT_MAP_FILE: &str = "agent-map.json";
 const AGENT_MAP_TEMPORARY_FILE: &str = "agent-map.json.tmp";
-/// Where a save this build cannot read, such as one from a newer build, is kept when it is replaced.
-pub const UNREADABLE_COPY_FILE: &str = "workspace.unreadable.json";
+/// The folder of the config directory that holds copies of stored files this build replaced without being able to read them.
+const KEPT_DIRECTORY: &str = "kept";
 /// The folder of the config directory that holds one Agent Activity log per agent session.
 pub const ACTIVITY_DIRECTORY: &str = "activity";
 const LOG_SUFFIX: &str = ".jsonl";
@@ -56,6 +59,8 @@ pub trait Storage: Send {
     fn read_agent_map(&self) -> Option<String>;
     /// Replaces the agent map file, and says whether it did.
     fn write_agent_map(&mut self, text: &str) -> bool;
+    /// Deletes every kept copy last written before `before_ms`, in milliseconds since the epoch.
+    fn sweep_kept(&mut self, before_ms: u64);
 }
 
 /// Storage in the app's config directory.
@@ -70,7 +75,7 @@ fn is_safe_name(name: &str) -> bool {
     !name.is_empty() && safe
 }
 
-fn replace_privately(path: &Path, temporary: &Path, text: &str) -> bool {
+fn replace_privately(path: &Path, temporary: &Path, content: &[u8]) -> bool {
     // a file's mode is set only when it is created, so a temporary file left by a crash goes first
     let _ = fs::remove_file(temporary);
     let mut writing = private_file();
@@ -78,7 +83,7 @@ fn replace_privately(path: &Path, temporary: &Path, text: &str) -> bool {
     let Ok(mut file) = writing.open(temporary) else {
         return false;
     };
-    if file.write_all(text.as_bytes()).is_err() {
+    if file.write_all(content).is_err() {
         return false;
     }
     let renamed = fs::rename(temporary, path).is_ok();
@@ -123,16 +128,56 @@ fn ends_a_line(path: &Path) -> bool {
     read.is_err() || last[0] == b'\n'
 }
 
-/// The copy a file this build did not write needs before it is replaced, or none for our own save.
-fn copy_for(replaced: &[u8]) -> Option<&'static str> {
-    let Ok(text) = std::str::from_utf8(replaced) else {
-        return Some(UNREADABLE_COPY_FILE);
+fn readable_lines(bytes: &[u8]) -> Vec<&str> {
+    let lines = bytes.split(|byte| *byte == b'\n');
+    let texts = lines.filter_map(|line| std::str::from_utf8(line).ok());
+    let kept = texts.filter(|text| !text.is_empty());
+    kept.collect()
+}
+
+fn reads_whole<T>(bytes: &[u8], read: fn(&str) -> Stored<T>) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
     };
-    let ours = matches!(read_saved(text), Stored::Read(_));
-    if ours {
-        return None;
+    let outcome = read(text);
+    matches!(outcome, Stored::Read(_))
+}
+
+fn save_reads_whole(bytes: &[u8]) -> bool {
+    reads_whole(bytes, read_saved)
+}
+
+fn agent_map_reads_whole(bytes: &[u8]) -> bool {
+    reads_whole(bytes, read_stored)
+}
+
+fn state_reads_whole(bytes: &[u8]) -> bool {
+    reads_whole(bytes, read_state)
+}
+
+fn log_reads_whole(bytes: &[u8]) -> bool {
+    let lines = readable_lines(bytes);
+    lines.into_iter().all(is_entry)
+}
+
+fn remove_files_written_before(folder: &Path, before_ms: u64) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_folder {
+            remove_files_written_before(&path, before_ms);
+            continue;
+        }
+        let Some(written) = modified_ms(&path) else {
+            continue;
+        };
+        if written < before_ms {
+            let _ = fs::remove_file(path);
+        }
     }
-    Some(UNREADABLE_COPY_FILE)
 }
 
 fn create_folder_of(path: &Path) {
@@ -183,6 +228,26 @@ impl FileStorage {
         Some(harness_folder.join(name))
     }
 
+    fn keep_aside(&self, path: &Path, reads_whole: fn(&[u8]) -> bool) -> bool {
+        let Ok(replaced) = fs::read(path) else {
+            return true;
+        };
+        if reads_whole(&replaced) {
+            return true;
+        }
+        let Ok(relative) = path.strip_prefix(&self.directory) else {
+            return false;
+        };
+        let kept_folder = self.directory.join(KEPT_DIRECTORY);
+        let copy = kept_folder.join(relative);
+        create_folder_of(&copy);
+        let mut temporary_name = copy.clone().into_os_string();
+        temporary_name.push(".tmp");
+        let temporary = PathBuf::from(temporary_name);
+        // the original stays until its copy is safe
+        replace_privately(&copy, &temporary, &replaced)
+    }
+
     fn log_path(&self, session: &SessionKey) -> Option<PathBuf> {
         self.activity_path(session, LOG_SUFFIX)
     }
@@ -200,18 +265,12 @@ impl Storage for FileStorage {
 
     fn write_save(&mut self, text: &str) -> bool {
         let path = self.directory.join(SAVE_FILE);
-        if let Ok(replaced) = fs::read(&path)
-            && let Some(copy_name) = copy_for(&replaced)
-        {
-            let copy = self.directory.join(copy_name);
-            // the original stays until its copy is safe
-            if fs::write(copy, &replaced).is_err() {
-                return false;
-            }
+        if !self.keep_aside(&path, save_reads_whole) {
+            return false;
         }
         let temporary = self.directory.join(TEMPORARY_FILE);
         // the rename makes the write whole or nothing, so a quit mid-write never leaves half a file
-        replace_privately(&path, &temporary, text)
+        replace_privately(&path, &temporary, text.as_bytes())
     }
 
     // Read as bytes, so a crash that cut a character in half costs that line and not the whole log.
@@ -222,10 +281,9 @@ impl Storage for FileStorage {
         let Ok(bytes) = fs::read(path) else {
             return Vec::new();
         };
-        let lines = bytes.split(|byte| *byte == b'\n');
-        let texts = lines.filter_map(|line| std::str::from_utf8(line).ok());
-        let kept = texts.filter(|text| !text.is_empty()).map(str::to_string);
-        kept.collect()
+        let lines = readable_lines(&bytes);
+        let owned = lines.into_iter().map(str::to_string);
+        owned.collect()
     }
 
     fn append_log(&mut self, session: &SessionKey, line: &str) -> bool {
@@ -257,13 +315,16 @@ impl Storage for FileStorage {
             return false;
         };
         create_folder_of(&path);
+        if !self.keep_aside(&path, log_reads_whole) {
+            return false;
+        }
         let temporary = path.with_extension(LOG_TEMPORARY_EXTENSION);
         let mut text = String::new();
         for line in lines {
             text.push_str(line);
             text.push('\n');
         }
-        replace_privately(&path, &temporary, &text)
+        replace_privately(&path, &temporary, text.as_bytes())
     }
 
     fn delete_log(&mut self, session: &SessionKey) {
@@ -282,8 +343,11 @@ impl Storage for FileStorage {
             return false;
         };
         create_folder_of(&path);
+        if !self.keep_aside(&path, state_reads_whole) {
+            return false;
+        }
         let temporary = path.with_extension(STATE_TEMPORARY_EXTENSION);
-        replace_privately(&path, &temporary, text)
+        replace_privately(&path, &temporary, text.as_bytes())
     }
 
     fn delete_state(&mut self, session: &SessionKey) {
@@ -340,51 +404,109 @@ impl Storage for FileStorage {
 
     fn write_agent_map(&mut self, text: &str) -> bool {
         let path = self.directory.join(AGENT_MAP_FILE);
+        if !self.keep_aside(&path, agent_map_reads_whole) {
+            return false;
+        }
         let temporary = self.directory.join(AGENT_MAP_TEMPORARY_FILE);
-        replace_privately(&path, &temporary, text)
+        replace_privately(&path, &temporary, text.as_bytes())
+    }
+
+    fn sweep_kept(&mut self, before_ms: u64) {
+        let folder = self.directory.join(KEPT_DIRECTORY);
+        remove_files_written_before(&folder, before_ms);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
+
+    use taco_protocol::{ActivityEntry, ActivityKind, Author};
 
     use super::*;
+    use crate::log::line_of;
 
     const OURS: &str = r#"{"version":2,"rows":[{}]}"#;
 
     #[test]
-    fn a_file_this_build_did_not_write_is_kept_beside_the_new_save_before_it_is_replaced() {
+    fn a_file_this_build_cannot_read_is_copied_to_kept_before_it_is_replaced() {
+        type Write = fn(&mut FileStorage, &str) -> bool;
         let directory = tempfile::tempdir().unwrap();
-        let save = directory.path().join(SAVE_FILE);
         let mut storage = FileStorage::new(directory.path().to_path_buf());
         assert_eq!(storage.read_save(), None);
-        assert!(storage.write_save(OURS));
+        let cases: [(&str, &str, [&str; 4], Write); 3] = [
+            (
+                SAVE_FILE,
+                OURS,
+                [
+                    r#"{"version":1,"groups":[]}"#,
+                    r#"{"version":2}"#,
+                    r#"{"version":3,"rows":[]}"#,
+                    "not json",
+                ],
+                |storage, text| storage.write_save(text),
+            ),
+            (
+                AGENT_MAP_FILE,
+                r#"{"version":3,"map":{"agents":[],"talks":[]}}"#,
+                [
+                    r#"{"version":2,"map":{"agents":[],"talks":[]}}"#,
+                    r#"{"version":3,"map":{"agents":"none"}}"#,
+                    r#"{"version":4,"map":{}}"#,
+                    "not json",
+                ],
+                |storage, text| storage.write_agent_map(text),
+            ),
+            (
+                "activity/claude/s1.state.json",
+                r#"{"version":1}"#,
+                [
+                    r#"{"version":0}"#,
+                    r#"{"version":1,"shared":"none"}"#,
+                    r#"{"version":2}"#,
+                    "not json",
+                ],
+                |storage, text| storage.write_state(&session("claude", "s1"), text),
+            ),
+        ];
+        for (relative, ours, unreadable, write) in cases {
+            let file = directory.path().join(relative);
+            let copy = directory.path().join(KEPT_DIRECTORY).join(relative);
+            assert!(write(&mut storage, ours));
+            assert!(write(&mut storage, ours));
+            assert!(!copy.exists(), "our own file is not copied");
+            for text in unreadable {
+                fs::write(&file, text).unwrap();
+                assert!(write(&mut storage, ours));
+                assert_eq!(fs::read_to_string(&copy).unwrap(), text);
+                assert_eq!(fs::read_to_string(&file).unwrap(), ours);
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&save).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "readable by the user's own account only");
+            let kept = directory.path().join(KEPT_DIRECTORY);
+            let folder_mode = fs::metadata(&kept).unwrap().permissions().mode() & 0o777;
+            let copy = fs::metadata(kept.join(SAVE_FILE)).unwrap();
+            let copy_mode = copy.permissions().mode() & 0o777;
+            let save = fs::metadata(directory.path().join(SAVE_FILE)).unwrap();
+            let save_mode = save.permissions().mode() & 0o777;
+            assert_eq!(
+                (folder_mode, copy_mode, save_mode),
+                (0o700, 0o600, 0o600),
+                "readable by the user's own account only"
+            );
         }
-
-        let unreadable_copy = directory.path().join(UNREADABLE_COPY_FILE);
-        assert!(storage.write_save(OURS));
-        assert!(!unreadable_copy.exists(), "our own save is not copied");
-        let electron = r#"{"version":1,"groups":[]}"#;
-        let no_rows = r#"{"version":2}"#;
-        for unreadable in [electron, no_rows, r#"{"version":3,"rows":[]}"#, "not json"] {
-            fs::write(&save, unreadable).unwrap();
-            assert!(storage.write_save(OURS));
-            assert_eq!(fs::read_to_string(&unreadable_copy).unwrap(), unreadable);
-        }
-        assert_eq!(storage.read_save().as_deref(), Some(OURS));
 
         // a copy that cannot be written leaves the original where it was
-        fs::write(&save, electron).unwrap();
-        fs::remove_file(&unreadable_copy).unwrap();
-        fs::create_dir(&unreadable_copy).unwrap();
-        assert!(!storage.write_save(OURS));
-        assert_eq!(fs::read_to_string(&save).unwrap(), electron);
+        let map = directory.path().join(AGENT_MAP_FILE);
+        let map_copy = directory.path().join(KEPT_DIRECTORY).join(AGENT_MAP_FILE);
+        let newer_map = r#"{"version":4,"map":{}}"#;
+        fs::write(&map, newer_map).unwrap();
+        fs::remove_file(&map_copy).unwrap();
+        fs::create_dir(&map_copy).unwrap();
+        assert!(!storage.write_agent_map(r#"{"version":3,"map":{"agents":[],"talks":[]}}"#));
+        assert_eq!(fs::read_to_string(&map).unwrap(), newer_map);
 
         let mut gone = FileStorage::new(directory.path().join("missing"));
         assert!(!gone.write_save("{}"), "a failed write says so");
@@ -395,6 +517,62 @@ mod tests {
             harness: HarnessId(harness.into()),
             session_id: session_id.into(),
         }
+    }
+
+    #[test]
+    fn a_log_with_a_line_that_is_not_an_entry_is_copied_to_kept_when_it_is_rewritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut storage = FileStorage::new(directory.path().to_path_buf());
+        let logged = session("claude", "s1");
+        let relative = Path::new(ACTIVITY_DIRECTORY)
+            .join("claude")
+            .join("s1.jsonl");
+        let file = directory.path().join(&relative);
+        let copy = directory.path().join(KEPT_DIRECTORY).join(&relative);
+        let entry = ActivityEntry {
+            seq: 0,
+            at_ms: 1,
+            author: Author::User,
+            kind: ActivityKind::Asked { text: "hi".into() },
+        };
+        let line = line_of(&entry).unwrap();
+
+        assert!(storage.rewrite_log(&logged, std::slice::from_ref(&line)));
+        assert!(storage.rewrite_log(&logged, std::slice::from_ref(&line)));
+        assert!(!copy.exists(), "a log of entries is not copied");
+
+        fs::write(&file, format!("{line}\n{{\"cut")).unwrap();
+        assert!(storage.append_log(&logged, &line));
+        assert!(!copy.exists(), "an append never copies");
+        let torn = fs::read_to_string(&file).unwrap();
+        assert!(storage.rewrite_log(&logged, std::slice::from_ref(&line)));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), torn);
+        assert_eq!(storage.read_log(&logged), vec![line]);
+    }
+
+    #[test]
+    fn sweep_kept_removes_the_copies_written_before_the_cutoff_and_leaves_newer_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut storage = FileStorage::new(directory.path().to_path_buf());
+        let kept = directory.path().join(KEPT_DIRECTORY);
+        let nested = kept.join(ACTIVITY_DIRECTORY).join("claude");
+        fs::create_dir_all(&nested).unwrap();
+        let old_time = UNIX_EPOCH + Duration::from_secs(1_000);
+        let old = [kept.join("old.json"), nested.join("old.jsonl")];
+        let new = [kept.join("new.json"), nested.join("new.jsonl")];
+        for path in old.iter().chain(new.iter()) {
+            fs::write(path, "copy").unwrap();
+        }
+        for path in &old {
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(old_time).unwrap();
+        }
+
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let clock_ms = u64::try_from(clock.as_millis()).unwrap();
+        storage.sweep_kept(clock_ms - 3_600_000);
+        assert!(old.iter().all(|path| !path.exists()));
+        assert!(new.iter().all(|path| path.exists()));
     }
 
     #[test]

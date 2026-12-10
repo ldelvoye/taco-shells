@@ -441,6 +441,7 @@ mod tests {
             None
         }
         fn delete_terminal_activity(&mut self) {}
+        fn sweep_kept(&mut self, _before_ms: u64) {}
     }
 
     #[test]
@@ -669,6 +670,7 @@ mod tests {
             None
         }
         fn delete_terminal_activity(&mut self) {}
+        fn sweep_kept(&mut self, _before_ms: u64) {}
     }
 
     #[test]

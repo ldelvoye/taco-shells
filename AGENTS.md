@@ -193,7 +193,7 @@ A build from the working tree installs as **Taco Shells Dev**, beside the releas
 | config         | `~/.taco-shells`          | `~/.taco-shells-dev`          |
 | plugin, `TACO_SHELLS_APP` | `taco-shells`  | `taco-shells-dev`             |
 
-The config folder holds `settings.json`, `keybindings.json`, `workspace.json`, `activity/`, the plugin folder `claude-plugin/`, `claude-plugin-dirs.json` (the record Set up writes when it changes the user's `CLAUDE_CODE_PLUGIN_DIRS` line), `focus-port` and `focus-token`, and `updates/`, the downloaded release waiting to be applied.
+The config folder holds `settings.json`, `keybindings.json`, `workspace.json`, `agent-map.json`, `activity/`, `kept/` (the copies of stored files this build replaced without being able to read them, cleared after 30 days), the plugin folder `claude-plugin/`, `claude-plugin-dirs.json` (the record Set up writes when it changes the user's `CLAUDE_CODE_PLUGIN_DIRS` line), `focus-port` and `focus-token`, and `updates/`, the downloaded release waiting to be applied.
 
 **The channel is chosen at compile time, and development is the default.** `TACO_SHELLS_CHANNEL=stable` is read by `crates/identity`'s build script and nothing else; `cargo xtask bundle --stable` sets it and every other build removes it, so a variable left in a shell cannot change what is built. It is not a cargo feature, so `--all-features` can never produce the stable app. The names live once, in `crates/identity`; CI fails on a config folder name written anywhere else.
 

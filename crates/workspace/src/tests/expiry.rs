@@ -74,6 +74,7 @@ fn a_log_untouched_for_30_days_goes_unless_it_is_an_open_terminals_newest_sessio
     relaunched.tick(next_day);
     assert_eq!(stored_sessions(), vec![b.clone(), e.clone()]);
     assert_eq!(logged(&mut relaunched, "t1"), vec!["b"]);
+    assert_eq!(disk.kept_swept_before(), Some(next_day - KEPT_LOG_MS));
     relaunched.tick(next_day + 2_000);
     let saved = disk.text().unwrap();
     assert!(!saved.contains(&id_of('d')), "the save drops it too");

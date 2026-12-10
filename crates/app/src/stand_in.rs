@@ -112,6 +112,8 @@ impl Storage for Memory {
         self.agent_map = Some(text.to_string());
         true
     }
+
+    fn sweep_kept(&mut self, _before_ms: u64) {}
 }
 
 impl StandIn {

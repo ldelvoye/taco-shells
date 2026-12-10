@@ -4,6 +4,7 @@ use taco_protocol::{Arrangement, Row, TabGroup, TabGroupId, TerminalId};
 use taco_rules::{select_row, selected_terminal};
 
 use super::{SWEEP_EVERY_MS, Workspace};
+use crate::activity::KEPT_LOG_MS;
 use crate::history::History;
 use crate::outbound::Outbound;
 use crate::save::{Saved, SavedRow, saved_from};
@@ -30,6 +31,8 @@ impl Workspace {
         let open = self.open_terminals();
         let storage = self.options.storage.as_mut();
         let changed = self.activity.sweep(storage, &open, now_ms);
+        let kept_before = now_ms.saturating_sub(KEPT_LOG_MS);
+        storage.sweep_kept(kept_before);
         if changed {
             self.schedule_save(now_ms);
         }
