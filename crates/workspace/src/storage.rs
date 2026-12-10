@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::time::UNIX_EPOCH;
 
 use taco_protocol::HarnessId;
 
-use crate::agent_map::read_stored;
+use crate::agent_map::read_map;
 use crate::board::read_state;
 use crate::history::SessionKey;
 use crate::log::is_entry;
@@ -66,6 +66,8 @@ pub trait Storage: Send {
 /// Storage in the app's config directory.
 pub struct FileStorage {
     directory: PathBuf,
+    /// The stored files this run has already written, which need no check before the next replace.
+    written: HashSet<PathBuf>,
 }
 
 fn is_safe_name(name: &str) -> bool {
@@ -128,13 +130,6 @@ fn ends_a_line(path: &Path) -> bool {
     read.is_err() || last[0] == b'\n'
 }
 
-fn readable_lines(bytes: &[u8]) -> Vec<&str> {
-    let lines = bytes.split(|byte| *byte == b'\n');
-    let texts = lines.filter_map(|line| std::str::from_utf8(line).ok());
-    let kept = texts.filter(|text| !text.is_empty());
-    kept.collect()
-}
-
 fn reads_whole<T>(bytes: &[u8], read: fn(&str) -> Stored<T>) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
@@ -148,7 +143,7 @@ fn save_reads_whole(bytes: &[u8]) -> bool {
 }
 
 fn agent_map_reads_whole(bytes: &[u8]) -> bool {
-    reads_whole(bytes, read_stored)
+    reads_whole(bytes, read_map)
 }
 
 fn state_reads_whole(bytes: &[u8]) -> bool {
@@ -156,8 +151,19 @@ fn state_reads_whole(bytes: &[u8]) -> bool {
 }
 
 fn log_reads_whole(bytes: &[u8]) -> bool {
-    let lines = readable_lines(bytes);
-    lines.into_iter().all(is_entry)
+    let lines = bytes.split(|byte| *byte == b'\n');
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(line) else {
+            return false;
+        };
+        if !is_entry(text) {
+            return false;
+        }
+    }
+    true
 }
 
 fn remove_files_written_before(folder: &Path, before_ms: u64) {
@@ -213,31 +219,52 @@ fn modified_ms(path: &Path) -> Option<u64> {
 
 impl FileStorage {
     pub fn new(directory: PathBuf) -> Self {
-        FileStorage { directory }
+        FileStorage {
+            directory,
+            written: HashSet::new(),
+        }
     }
 
-    fn activity_path(&self, session: &SessionKey, suffix: &str) -> Option<PathBuf> {
+    fn activity_relative(session: &SessionKey, suffix: &str) -> Option<PathBuf> {
         let HarnessId(harness) = &session.harness;
         let session_id = &session.session_id;
         if !is_safe_name(harness) || !is_safe_name(session_id) {
             return None;
         }
-        let folder = self.directory.join(ACTIVITY_DIRECTORY);
+        let folder = Path::new(ACTIVITY_DIRECTORY);
         let harness_folder = folder.join(harness);
         let name = format!("{session_id}{suffix}");
         Some(harness_folder.join(name))
     }
 
-    fn keep_aside(&self, path: &Path, reads_whole: fn(&[u8]) -> bool) -> bool {
-        let Ok(replaced) = fs::read(path) else {
+    fn activity_path(&self, session: &SessionKey, suffix: &str) -> Option<PathBuf> {
+        let relative = Self::activity_relative(session, suffix)?;
+        Some(self.directory.join(relative))
+    }
+
+    fn replace_recorded(&mut self, relative: PathBuf, temporary: &Path, content: &[u8]) -> bool {
+        let path = self.directory.join(&relative);
+        let replaced = replace_privately(&path, temporary, content);
+        if replaced {
+            self.written.insert(relative);
+        }
+        replaced
+    }
+
+    // Whether the file may now be replaced: it is missing, this build reads it, or its copy is under kept/.
+    fn keep_aside(&self, relative: &Path, reads_whole: fn(&[u8]) -> bool) -> bool {
+        if self.written.contains(relative) {
             return true;
+        }
+        let path = self.directory.join(relative);
+        let replaced = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
         };
         if reads_whole(&replaced) {
             return true;
         }
-        let Ok(relative) = path.strip_prefix(&self.directory) else {
-            return false;
-        };
         let kept_folder = self.directory.join(KEPT_DIRECTORY);
         let copy = kept_folder.join(relative);
         create_folder_of(&copy);
@@ -264,13 +291,13 @@ impl Storage for FileStorage {
     }
 
     fn write_save(&mut self, text: &str) -> bool {
-        let path = self.directory.join(SAVE_FILE);
-        if !self.keep_aside(&path, save_reads_whole) {
+        let relative = PathBuf::from(SAVE_FILE);
+        if !self.keep_aside(&relative, save_reads_whole) {
             return false;
         }
         let temporary = self.directory.join(TEMPORARY_FILE);
         // the rename makes the write whole or nothing, so a quit mid-write never leaves half a file
-        replace_privately(&path, &temporary, text.as_bytes())
+        self.replace_recorded(relative, &temporary, text.as_bytes())
     }
 
     // Read as bytes, so a crash that cut a character in half costs that line and not the whole log.
@@ -281,9 +308,10 @@ impl Storage for FileStorage {
         let Ok(bytes) = fs::read(path) else {
             return Vec::new();
         };
-        let lines = readable_lines(&bytes);
-        let owned = lines.into_iter().map(str::to_string);
-        owned.collect()
+        let lines = bytes.split(|byte| *byte == b'\n');
+        let texts = lines.filter_map(|line| std::str::from_utf8(line).ok());
+        let kept = texts.filter(|text| !text.is_empty()).map(str::to_string);
+        kept.collect()
     }
 
     fn append_log(&mut self, session: &SessionKey, line: &str) -> bool {
@@ -311,11 +339,12 @@ impl Storage for FileStorage {
     }
 
     fn rewrite_log(&mut self, session: &SessionKey, lines: &[String]) -> bool {
-        let Some(path) = self.log_path(session) else {
+        let Some(relative) = Self::activity_relative(session, LOG_SUFFIX) else {
             return false;
         };
+        let path = self.directory.join(&relative);
         create_folder_of(&path);
-        if !self.keep_aside(&path, log_reads_whole) {
+        if !self.keep_aside(&relative, log_reads_whole) {
             return false;
         }
         let temporary = path.with_extension(LOG_TEMPORARY_EXTENSION);
@@ -324,7 +353,7 @@ impl Storage for FileStorage {
             text.push_str(line);
             text.push('\n');
         }
-        replace_privately(&path, &temporary, text.as_bytes())
+        self.replace_recorded(relative, &temporary, text.as_bytes())
     }
 
     fn delete_log(&mut self, session: &SessionKey) {
@@ -339,15 +368,16 @@ impl Storage for FileStorage {
     }
 
     fn write_state(&mut self, session: &SessionKey, text: &str) -> bool {
-        let Some(path) = self.state_path(session) else {
+        let Some(relative) = Self::activity_relative(session, STATE_SUFFIX) else {
             return false;
         };
+        let path = self.directory.join(&relative);
         create_folder_of(&path);
-        if !self.keep_aside(&path, state_reads_whole) {
+        if !self.keep_aside(&relative, state_reads_whole) {
             return false;
         }
         let temporary = path.with_extension(STATE_TEMPORARY_EXTENSION);
-        replace_privately(&path, &temporary, text.as_bytes())
+        self.replace_recorded(relative, &temporary, text.as_bytes())
     }
 
     fn delete_state(&mut self, session: &SessionKey) {
@@ -403,12 +433,12 @@ impl Storage for FileStorage {
     }
 
     fn write_agent_map(&mut self, text: &str) -> bool {
-        let path = self.directory.join(AGENT_MAP_FILE);
-        if !self.keep_aside(&path, agent_map_reads_whole) {
+        let relative = PathBuf::from(AGENT_MAP_FILE);
+        if !self.keep_aside(&relative, agent_map_reads_whole) {
             return false;
         }
         let temporary = self.directory.join(AGENT_MAP_TEMPORARY_FILE);
-        replace_privately(&path, &temporary, text.as_bytes())
+        self.replace_recorded(relative, &temporary, text.as_bytes())
     }
 
     fn sweep_kept(&mut self, before_ms: u64) {
@@ -434,15 +464,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut storage = FileStorage::new(directory.path().to_path_buf());
         assert_eq!(storage.read_save(), None);
-        let cases: [(&str, &str, [&str; 4], Write); 3] = [
+        let not_utf8: &[u8] = &[0xff, 0xfe, 0xfd];
+        let cases: [(&str, &str, [&[u8]; 5], Write); 3] = [
             (
                 SAVE_FILE,
                 OURS,
                 [
-                    r#"{"version":1,"groups":[]}"#,
-                    r#"{"version":2}"#,
-                    r#"{"version":3,"rows":[]}"#,
-                    "not json",
+                    br#"{"version":1,"groups":[]}"#,
+                    br#"{"version":2}"#,
+                    br#"{"version":3,"rows":[]}"#,
+                    b"not json",
+                    not_utf8,
                 ],
                 |storage, text| storage.write_save(text),
             ),
@@ -450,10 +482,11 @@ mod tests {
                 AGENT_MAP_FILE,
                 r#"{"version":3,"map":{"agents":[],"talks":[]}}"#,
                 [
-                    r#"{"version":2,"map":{"agents":[],"talks":[]}}"#,
-                    r#"{"version":3,"map":{"agents":"none"}}"#,
-                    r#"{"version":4,"map":{}}"#,
-                    "not json",
+                    br#"{"version":2,"map":{"agents":[],"talks":[]}}"#,
+                    br#"{"version":3,"map":{"agents":"none"}}"#,
+                    br#"{"version":4,"map":{}}"#,
+                    b"not json",
+                    not_utf8,
                 ],
                 |storage, text| storage.write_agent_map(text),
             ),
@@ -461,10 +494,11 @@ mod tests {
                 "activity/claude/s1.state.json",
                 r#"{"version":1}"#,
                 [
-                    r#"{"version":0}"#,
-                    r#"{"version":1,"shared":"none"}"#,
-                    r#"{"version":2}"#,
-                    "not json",
+                    br#"{"version":0}"#,
+                    br#"{"version":1,"shared":"none"}"#,
+                    br#"{"version":2}"#,
+                    b"not json",
+                    not_utf8,
                 ],
                 |storage, text| storage.write_state(&session("claude", "s1"), text),
             ),
@@ -473,12 +507,14 @@ mod tests {
             let file = directory.path().join(relative);
             let copy = directory.path().join(KEPT_DIRECTORY).join(relative);
             assert!(write(&mut storage, ours));
-            assert!(write(&mut storage, ours));
+            let mut relaunched = FileStorage::new(directory.path().to_path_buf());
+            assert!(write(&mut relaunched, ours));
             assert!(!copy.exists(), "our own file is not copied");
-            for text in unreadable {
-                fs::write(&file, text).unwrap();
-                assert!(write(&mut storage, ours));
-                assert_eq!(fs::read_to_string(&copy).unwrap(), text);
+            for bytes in unreadable {
+                fs::write(&file, bytes).unwrap();
+                let mut relaunched = FileStorage::new(directory.path().to_path_buf());
+                assert!(write(&mut relaunched, ours));
+                assert_eq!(fs::read(&copy).unwrap(), bytes);
                 assert_eq!(fs::read_to_string(&file).unwrap(), ours);
             }
         }
@@ -505,8 +541,22 @@ mod tests {
         fs::write(&map, newer_map).unwrap();
         fs::remove_file(&map_copy).unwrap();
         fs::create_dir(&map_copy).unwrap();
-        assert!(!storage.write_agent_map(r#"{"version":3,"map":{"agents":[],"talks":[]}}"#));
+        let ours_map = r#"{"version":3,"map":{"agents":[],"talks":[]}}"#;
+        let mut relaunched = FileStorage::new(directory.path().to_path_buf());
+        assert!(!relaunched.write_agent_map(ours_map));
         assert_eq!(fs::read_to_string(&map).unwrap(), newer_map);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::remove_dir(&map_copy).unwrap();
+            fs::set_permissions(&map, fs::Permissions::from_mode(0o000)).unwrap();
+            let mut relaunched = FileStorage::new(directory.path().to_path_buf());
+            let replaced = relaunched.write_agent_map(ours_map);
+            fs::set_permissions(&map, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(!replaced);
+            assert_eq!(fs::read_to_string(&map).unwrap(), newer_map);
+        }
 
         let mut gone = FileStorage::new(directory.path().join("missing"));
         assert!(!gone.write_save("{}"), "a failed write says so");
@@ -545,9 +595,17 @@ mod tests {
         assert!(storage.append_log(&logged, &line));
         assert!(!copy.exists(), "an append never copies");
         let torn = fs::read_to_string(&file).unwrap();
-        assert!(storage.rewrite_log(&logged, std::slice::from_ref(&line)));
+        let mut relaunched = FileStorage::new(directory.path().to_path_buf());
+        assert!(relaunched.rewrite_log(&logged, std::slice::from_ref(&line)));
         assert_eq!(fs::read_to_string(&copy).unwrap(), torn);
-        assert_eq!(storage.read_log(&logged), vec![line]);
+        assert_eq!(storage.read_log(&logged), vec![line.clone()]);
+
+        let mut not_utf8 = format!("{line}\n").into_bytes();
+        not_utf8.extend_from_slice(&[0xff, 0xfe]);
+        fs::write(&file, &not_utf8).unwrap();
+        let mut relaunched = FileStorage::new(directory.path().to_path_buf());
+        assert!(relaunched.rewrite_log(&logged, std::slice::from_ref(&line)));
+        assert_eq!(fs::read(&copy).unwrap(), not_utf8);
     }
 
     #[test]

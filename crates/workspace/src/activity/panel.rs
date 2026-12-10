@@ -147,7 +147,7 @@ impl Activity {
         let (slot, id) = placed(thing);
         let history = self.histories.get(terminal)?;
         let session = history.session_at(slot)?;
-        let board = loaded_board(&mut self.boards, &mut self.newer_state, storage, session);
+        let board = loaded_board(&mut self.boards, &mut self.newer_states, storage, session);
         board.body_of(id)
     }
 
@@ -164,7 +164,7 @@ impl Activity {
         for shown in history.shown() {
             loaded_board(
                 &mut self.boards,
-                &mut self.newer_state,
+                &mut self.newer_states,
                 storage,
                 &shown.session,
             );

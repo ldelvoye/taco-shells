@@ -93,12 +93,12 @@ pub struct DrawnState {
     pub default_agent_name: String,
     pub panels: Panels,
     pub problem: Option<String>,
-    pub notice: Option<Notice>,
+    pub older_build: Option<OlderBuildCard>,
 }
 
-/// A card the workspace asks the window to show, which the user can dismiss.
+/// The card an older build shows after finding stored files a newer build wrote.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Notice {
+pub struct OlderBuildCard {
     pub title: String,
     pub lines: Vec<String>,
 }

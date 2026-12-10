@@ -318,8 +318,8 @@ fn a_restore_keeps_ids_apart_opens_the_selected_group_and_falls_back_to_one_fres
 }
 
 fn notice_line(workspace: &Workspace) -> Option<String> {
-    let notice = workspace.drawn().notice?;
-    let first = notice.lines.first()?;
+    let card = workspace.drawn().older_build?;
+    let first = card.lines.first()?;
     Some(first.clone())
 }
 
@@ -334,13 +334,19 @@ fn an_older_build_says_once_what_it_could_not_read() {
     let disk = Disk::holding(newer_save);
     *disk.agent_map.lock().unwrap() = Some(newer_map.to_string());
     let (workspace, _) = launched(&disk);
-    let notice = workspace.drawn().notice.expect("both files are newer");
-    assert_eq!(notice.title, "You're running an older Taco Shells");
+    let card = workspace.drawn().older_build.expect("both files are newer");
+    assert_eq!(card.title, "You're running an older Taco Shells");
     let both = [
         "Version 1.0.0 is older than the one that last ran here. It can't read your saved terminals or agent map, so both start fresh.",
         "Nothing was deleted: the newer files are kept in ~/.taco-shells/kept for 30 days.",
     ];
-    assert_eq!(notice.lines, both);
+    assert_eq!(card.lines, both);
+    let map_after_launch = disk.agent_map.lock().unwrap().clone();
+    assert_ne!(
+        map_after_launch.as_deref(),
+        Some(newer_map),
+        "the newer map is replaced at once"
+    );
 
     let disk = Disk::holding(newer_save);
     let (workspace, _) = launched(&disk);
@@ -355,6 +361,12 @@ fn an_older_build_says_once_what_it_could_not_read() {
     assert_eq!(notice_line(&workspace), None);
     agent_starts(&mut workspace, "t1");
     assert_eq!(notice_line(&workspace).as_deref(), Some(session_only));
+    let state_after_card = disk.states.lock().unwrap().get(&key(SESSION)).cloned();
+    assert_ne!(
+        state_after_card.as_deref(),
+        Some(newer_state),
+        "the newer state is replaced once the card shows"
+    );
 
     let disk = Disk::holding(newer_save);
     disk.states
@@ -369,7 +381,7 @@ fn an_older_build_says_once_what_it_could_not_read() {
     let disk = Disk::holding("not json");
     *disk.agent_map.lock().unwrap() = Some(unknown_peer.to_string());
     let (workspace, _) = launched(&disk);
-    assert_eq!(workspace.drawn().notice, None);
+    assert_eq!(workspace.drawn().older_build, None);
 
     let disk = Disk::holding(RESTORED_FILE);
     disk.states
@@ -381,7 +393,7 @@ fn an_older_build_says_once_what_it_could_not_read() {
         text: "tacos".into(),
     };
     workspace.find(None, ask);
-    assert_eq!(workspace.drawn().notice, None);
+    assert_eq!(workspace.drawn().older_build, None);
     let states = disk.states.lock().unwrap();
     assert_eq!(
         states.get(&key(OTHER_SESSION)).map(String::as_str),

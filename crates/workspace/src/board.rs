@@ -91,8 +91,7 @@ pub(crate) fn read_state(text: &str) -> Stored<SessionBoard> {
             };
             Stored::Read(board)
         }
-        newer if newer > STATE_VERSION => Stored::Newer,
-        _ => Stored::Unreadable,
+        other => Stored::unread(other, STATE_VERSION),
     }
 }
 

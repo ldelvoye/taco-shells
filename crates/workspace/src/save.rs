@@ -75,8 +75,7 @@ pub(crate) fn read_saved(text: &str) -> Stored<Saved> {
             };
             Stored::Read(repaired(read))
         }
-        newer if newer > SAVE_VERSION => Stored::Newer,
-        _ => Stored::Unreadable,
+        other => Stored::unread(other, SAVE_VERSION),
     }
 }
 
