@@ -374,15 +374,29 @@ mod tests {
 
     // A save as this build writes it, with an agent, a tab group and both panels. Renaming a field or a panel's
     // value would lose a user's terminals or layout without a word, so the file must read back whole and unchanged.
-    const STORED_SAVE: &str = concat!(
-        r#"{"version":2,"rows":["#,
-        r#"{"id":"t1","directory":"/w","agent":{"harness":"claude","sessionId":"123e4567-e89b-12d3-a456-426614174000","cwd":"/w/tacos"},"tabGroup":0,"#,
-        r#""history":[{"harness":"claude","sessionId":"223e4567-e89b-12d3-a456-426614174000","slot":0},{"harness":"claude","sessionId":"123e4567-e89b-12d3-a456-426614174000","slot":2}]},"#,
-        r#"{"id":"t2","directory":null,"agent":null,"tabGroup":null,"history":[]}"#,
-        r#"],"selected":1,"tabGroups":[{"name":"Tacos","collapsed":true}],"panels":{"#,
-        r#""Terminals":{"edge":"Left","open":true,"size":210.0},"#,
-        r#""AgentActivity":{"edge":"Bottom","open":false,"size":340.5}}}"#,
-    );
+    const STORED_SAVE: &str = include_str!("../samples/workspace/2.json").trim_ascii_end();
+
+    // The oldest version this build still reads: the format 1.0 shipped.
+    const BASELINE: u64 = 2;
+
+    const SAMPLES: &[(u64, &str)] = &[(2, include_str!("../samples/workspace/2.json"))];
+
+    #[test]
+    fn every_version_since_the_baseline_has_a_sample_that_reads_whole() {
+        let sample_versions = SAMPLES.iter().map(|(version, _)| *version);
+        let versions: Vec<u64> = sample_versions.collect();
+        let released: Vec<u64> = (BASELINE..=SAVE_VERSION).collect();
+        assert_eq!(versions, released);
+
+        let (_, current_text) = SAMPLES.last().unwrap();
+        let current = read_saved(current_text).read().unwrap();
+        for (version, text) in SAMPLES {
+            let Stored::Read(read) = read_saved(text) else {
+                panic!("version {version} does not read");
+            };
+            assert_eq!(read, current, "version {version}");
+        }
+    }
 
     #[test]
     fn a_save_this_build_wrote_reads_back_whole_and_writes_the_same_text() {

@@ -1,0 +1,19 @@
+{
+  "cmd+k": null,
+  "ctrl+alt+t": "terminal.new",
+  "ctrl+alt+w": "terminal.close",
+  "ctrl+alt+n": "terminal.focusNextGroup",
+  "ctrl+alt+p": "terminal.focusPreviousGroup",
+  "ctrl+alt+c": "terminal.copy",
+  "ctrl+alt+v": "terminal.paste",
+  "ctrl+alt+l": "terminal.clear",
+  "ctrl+alt+k": "terminal.killLine",
+  "ctrl+alt+a": "terminal.lineStart",
+  "ctrl+alt+e": "terminal.lineEnd",
+  "ctrl+alt+b": "terminal.wordLeft",
+  "ctrl+alt+f": "terminal.wordRight",
+  "ctrl+alt+enter": "terminal.insertNewline",
+  "ctrl+alt+s": "sidebar.toggle",
+  "ctrl+alt+,": "config.openSettings",
+  "ctrl+alt+.": "config.openKeybindings"
+}
