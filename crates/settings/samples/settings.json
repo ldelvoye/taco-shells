@@ -1,0 +1,13 @@
+{
+  "theme": "dark",
+  "fontFamily": "Courier New, monospace",
+  "fontSize": 14,
+  "scrollback": 5000,
+  "scrollSensitivity": 2,
+  "cursorBlink": false,
+  "cursorStyle": "bar",
+  "restoreOnLaunch": false,
+  "shellRowName": "path",
+  "agentActivity": true,
+  "askForActivityNotes": false
+}

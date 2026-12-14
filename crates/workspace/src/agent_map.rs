@@ -700,10 +700,32 @@ mod tests {
         AgentMap, MapMessage, MapPeer, MapSubagent, MapTalk, Peer, Step, TerminalId,
     };
 
-    use super::{AgentMaps, Change, read_map};
+    use super::{AgentMaps, Change, MAP_VERSION, read_map};
     use crate::stored::Stored;
 
-    const STORED_MAP: &str = r#"{"version":3,"map":{"agents":[{"terminal":"t1","subagents":[{"id":"s1","parent":null,"description":"running one","brief":null,"kind":null,"batch":0,"running":true,"steps":0,"recent_steps":[],"report":null,"started_ms":100,"stopped_ms":null,"finished_tick":null},{"id":"s2","parent":null,"description":"stopped one","brief":null,"kind":null,"batch":1,"running":false,"steps":1,"recent_steps":[{"Did":{"tool":"Bash","summary":"ls","failed":null}}],"report":null,"started_ms":5000,"stopped_ms":5000,"finished_tick":2}]}],"talks":[{"terminal":"t1","peer":{"Terminal":"t2"},"messages":[{"at_ms":6000,"from_terminal":true,"text":"hello","summary":"Greet code-b","terminal_tick":3,"peer_tick":1}]},{"terminal":"t1","peer":{"Outside":"stranger"},"messages":[{"at_ms":6200,"from_terminal":false,"text":"ping","summary":null,"terminal_tick":4,"peer_tick":null}]}],"ticks":{"t1":4,"t2":1}}}"#;
+    const STORED_MAP: &str = include_str!("../samples/agent-map/3.json").trim_ascii_end();
+
+    // The oldest version this build still reads: the format 1.0 shipped.
+    const BASELINE: u64 = 3;
+
+    const SAMPLES: &[(u64, &str)] = &[(3, include_str!("../samples/agent-map/3.json"))];
+
+    #[test]
+    fn every_version_since_the_baseline_has_a_sample_that_reads_whole() {
+        let sample_versions = SAMPLES.iter().map(|(version, _)| *version);
+        let versions: Vec<u64> = sample_versions.collect();
+        let released: Vec<u64> = (BASELINE..=MAP_VERSION).collect();
+        assert_eq!(versions, released);
+
+        let (_, current_text) = SAMPLES.last().unwrap();
+        let current = read_map(current_text).read().unwrap();
+        for (version, text) in SAMPLES {
+            let Stored::Read(read) = read_map(text) else {
+                panic!("version {version} does not read");
+            };
+            assert_eq!(read, current, "version {version}");
+        }
+    }
 
     fn terminal(name: &str) -> TerminalId {
         TerminalId(name.to_string())

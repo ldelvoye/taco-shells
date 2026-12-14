@@ -345,15 +345,29 @@ mod tests {
 
     // A state file as this build writes it, with a now line and every kind of target. Renaming a variant or a field
     // would empty a user's Shared without a word, so the file must read back whole and unchanged.
-    const STORED_STATE: &str = concat!(
-        r#"{"version":1,"now":{"session_id":"s1","text":"Fixing the logo"},"shared":["#,
-        r##"{"thing":{"id":4,"at_ms":50,"by":"App","kind":"Pull request","title":"#12 o/r","target":{"PullRequest":{"url":"https://github.com/o/r/pull/12","number":12,"state":"Draft","checked_ms":51}}},"body":null},"##,
-        r##"{"thing":{"id":3,"at_ms":40,"by":"Agent","kind":"Pull request","title":"#7","target":{"PullRequest":{"url":null,"number":7,"state":"Merged","checked_ms":null}}},"body":null},"##,
-        r#"{"thing":{"id":2,"at_ms":30,"by":"Agent","kind":"Artifact","title":"Choices","target":{"Link":{"url":"https://claude.ai/artifact/abc"}}},"body":null},"#,
-        r#"{"thing":{"id":1,"at_ms":20,"by":"App","kind":"Document","title":"PLAN.md","target":{"File":{"path":"/w/PLAN.md"}}},"body":null},"#,
-        r#"{"thing":{"id":0,"at_ms":10,"by":"Agent","kind":"Note","title":"Finding","target":{"Text":{"characters":5}}},"body":"Found"}"#,
-        r#"],"next_thing":5,"cleared_ms":null,"cwd":null}"#,
-    );
+    const STORED_STATE: &str = include_str!("../samples/state/1.json").trim_ascii_end();
+
+    // The oldest version this build still reads: the format 1.0 shipped.
+    const BASELINE: u64 = 1;
+
+    const SAMPLES: &[(u64, &str)] = &[(1, include_str!("../samples/state/1.json"))];
+
+    #[test]
+    fn every_version_since_the_baseline_has_a_sample_that_reads_whole() {
+        let sample_versions = SAMPLES.iter().map(|(version, _)| *version);
+        let versions: Vec<u64> = sample_versions.collect();
+        let released: Vec<u64> = (BASELINE..=STATE_VERSION).collect();
+        assert_eq!(versions, released);
+
+        let (_, current_text) = SAMPLES.last().unwrap();
+        let current = read_state(current_text).read().unwrap();
+        for (version, text) in SAMPLES {
+            let Stored::Read(read) = read_state(text) else {
+                panic!("version {version} does not read");
+            };
+            assert_eq!(read, current, "version {version}");
+        }
+    }
 
     #[test]
     fn a_state_file_this_build_wrote_reads_back_whole_and_one_from_a_newer_build_reads_as_empty() {

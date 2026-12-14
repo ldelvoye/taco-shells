@@ -116,6 +116,8 @@ pub fn resolve_config(texts: &ConfigTexts, system_is_dark: bool) -> Config {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::commands::CommandId;
     use crate::keys::{command_for, parse_chord};
@@ -192,5 +194,38 @@ mod tests {
         let config = resolve_config(&shipped, false);
         assert!(config.problems.is_empty(), "{:?}", config.problems);
         assert_eq!(config.settings, Settings::default());
+    }
+
+    #[test]
+    fn every_released_setting_and_command_still_resolves() {
+        let settings_text = include_str!("../samples/settings.json");
+        let keybindings_text = include_str!("../samples/keybindings.json");
+        let released = ConfigTexts {
+            settings: Some(settings_text.to_string()),
+            keybindings: Some(keybindings_text.to_string()),
+        };
+        let config = resolve_config(&released, false);
+        assert!(config.problems.is_empty(), "{:?}", config.problems);
+        assert_eq!(config.unread_settings, UnreadSettings::None);
+        assert!(!config.unread_keybindings);
+
+        let sample_settings = parse_jsonc(settings_text, SETTINGS_FILE_NAME)
+            .value
+            .unwrap();
+        let default_settings = parse_jsonc(DEFAULT_SETTINGS_TEXT, SETTINGS_FILE_NAME)
+            .value
+            .unwrap();
+        let sample_keys: BTreeSet<&String> = sample_settings.keys().collect();
+        let default_keys: BTreeSet<&String> = default_settings.keys().collect();
+        assert_eq!(sample_keys, default_keys);
+
+        let sample_keybindings = parse_jsonc(keybindings_text, KEYBINDINGS_FILE_NAME)
+            .value
+            .unwrap();
+        let bound_values = sample_keybindings.values().filter_map(Value::as_str);
+        let bound_ids: BTreeSet<&str> = bound_values.collect();
+        let every_command = CommandId::ALL.iter().map(|command| command.id());
+        let command_ids: BTreeSet<&str> = every_command.collect();
+        assert_eq!(bound_ids, command_ids);
     }
 }
