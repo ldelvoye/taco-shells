@@ -1,8 +1,8 @@
 # Working in this repo
 
-Notes for coding agents, and for anyone curious about how the thing is built. The [README](README.md) is the user-facing half: what the app is and how to install it.
+The detailed reference for this repo, written for coding agents. The [README](README.md) says what the app is, and [the contributing guide](docs/CONTRIBUTING.md) is the short way in for people.
 
-Nothing here is a style guide. It is the handful of mechanics that are not obvious from the code, and the traps that have already cost someone an afternoon.
+It is not a style guide. It holds the mechanics that are not obvious from the code, and the traps already fallen into. Nobody needs all of it: the checks to run are under [Commands](#commands), and the rest is read for the part being changed. Lucas is the maintainer, and a step that is Lucas's is one no agent or contributor takes.
 
 ## Layout
 
@@ -106,7 +106,8 @@ The window keeps its view state in `window/`, one file per part, each holding th
 - `shortcuts_state.rs` (`ShortcutsState`): the search, and the shortcut being set.
 - `activity_state.rs` (`ActivityState`): the log, what is unfolded, the thing opened in the middle, and the last agent map the workspace sent.
 - `map_state.rs` (`MapState`): the agent map's layout, a camera for the pinned map and one for the full view, and the subagent the log is narrowed to.
-- `picture_state.rs` (`PictureState`): the opened picture's zoom and place, whether it is still fitted to the room's width, the room it is drawn in, and an SVG's sharper render for the current zoom. Opening or closing a thing resets it. Where a picture sits is worked out by pure functions in `picture_place.rs`, and its drawing and gestures are in `picture_view.rs`.- `pages.rs` (`PagesState`).
+- `picture_state.rs` (`PictureState`): the opened picture's zoom and place, whether it is still fitted to the room's width, the room it is drawn in, and an SVG's sharper render for the current zoom. Opening or closing a thing resets it. Where a picture sits is worked out by pure functions in `picture_place.rs`, and its drawing and gestures are in `picture_view.rs`, both beside `window/`.
+- `pages.rs` (`PagesState`): the pages open over the middle (Settings and Keyboard shortcuts), and the one fading out.
 - `keyboard.rs` (`KeyboardState`): the window's focus, and the flags a part sets to ask for the keyboard, which `show_terminals` reads on the next frame.
 - `arrangement.rs` (`ArrangementState`): drags, resizes, the slot and the popup.
 
@@ -116,7 +117,7 @@ A part asks for the keyboard only through those flags. Routing (`key_down`, `sho
 
 **A themed picture** is an SVG that names its colours, as `fill="{{text}}"`, instead of giving values. The names and what each is for live in one list in `crates/protocol/src/drawing.rs`: the plugin's `draw` tool gives it to an agent, and the window fills it in. Each name's value comes from `Look` (`picture_colours.rs`), blended onto the ground so every value is an opaque `#RRGGBB`. The window fills the names in where it reads the file, and again from the text it read when the theme changes, keeping the picture's zoom and place. A name not on the list is left as written, and an SVG that names none is drawn from its bytes unchanged.
 
-Small parts drawn in several places have one copy each:
+Small parts drawn in several places have one copy each, in `crates/app/src/` beside `window/`:
 - `parts.rs`: element ids, the bordered button, the close button, the "‹ Terminal" back button and the problem card.
 - `page_parts.rs`: the pages' frame, header, groups, foot and key chips.
 - `page.rs`: the stack of pages and how each move changes it.
@@ -163,7 +164,7 @@ The updater accepts a release only if its size matches, its sha256 matches GitHu
 From the repo root:
 
 ```sh
-cargo test                     # every crate; under about 10 s once compiled, and CI fails past 20 s
+cargo test                     # every crate; under about 10 s once compiled, and CI fails past 20 s; the first build fetches gpui and Ghostty's library
 cargo fmt --all                # CI fails on anything rustfmt would change
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --all-features -- -D warnings   # the code only tooling turns on: render, drive, capture, bindings
@@ -187,7 +188,7 @@ cargo xtask ghostty-bindings   # regenerate the Ghostty bindings after moving it
 
 The same arguments give the same bytes. A change that should not alter the look is checked by building the renderer before and after, rendering every fixture in both themes plus the gestures with both binaries back to back, and comparing with `cmp`. Times follow the clock, so render each pair back to back with a fixed `TZ`, or a run near midnight turns earlier times into dates in one binary and not the other. A render taken mid-animation is not byte-stable: end a `hold:` drag of a row with `wait:600`, and check a mid-slide segmented card by eye. For one terminal, `cargo run -p taco-terminal-view --features capture --example look -- <dir> [bytes file]` draws it in both themes.
 
-**Worktrees share compiled dependencies through sccache, on this machine only.** `.worktrees/.cargo/config.toml` in the main checkout sets `build.rustc-wrapper = "sccache"`, and cargo reads config from every parent directory, so every worktree picks it up beside the tracked `.cargo/config.toml`. A fresh clone has none and builds without it.
+**Worktrees share compiled dependencies through sccache, on the maintainer's Mac only.** `.worktrees/.cargo/config.toml` in the main checkout sets `build.rustc-wrapper = "sccache"`, and cargo reads config from every parent directory, so every worktree picks it up beside the tracked `.cargo/config.toml`. A fresh clone has none and builds without it.
 
 ## Two apps, and which one a build becomes
 
@@ -231,14 +232,14 @@ Work lands through a pull request against `main`, rebase-merged so each commit k
 
 **gpui** has no crates.io release newer than 0.2.2, so `gpui` and `gpui_platform` pin one zed revision. To move it, change both `rev`s together, set `rust-toolchain.toml` to the channel zed's own `rust-toolchain.toml` names at that revision, copy zed's `[patch.crates-io]` `async-task` revision from the same commit, run clippy and the tests, and compare `look` images in both themes against the previous ones. `gpui_platform` needs `font-kit` (without it nothing draws, silently when headless) and `runtime_shaders` (so no Xcode `metal` compiler is needed). Never draw inside an update of the view a window is rooted on; go through `AnyWindowHandle`. The pinned zed source is the only gpui reference that matches.
 
-**Ghostty**: set `VERSION` and `SHA256` in `crates/ghostty/build.rs` (the hash is the one in the release's `SHA256SUMS`), run `cargo xtask ghostty-bindings`, check the snapshot record constants in `crates/ghostty/src/snapshot.rs` against `snapshot.ksy` in the new source tarball, and run `cargo test -p taco-ghostty`, whose version test fails if the bindings were not regenerated. `TACO_GHOSTTY_DIR` points the build at a library built by hand.
+**Ghostty**: set `VERSION` and `SHA256` in `crates/ghostty/build.rs` (the hash is the one in the release's `SHA256SUMS`), run `cargo xtask ghostty-bindings`, check the snapshot record constants in `crates/ghostty/src/snapshot.rs` against `snapshot.ksy` in Ghostty's source tarball for that version, and run `cargo test -p taco-ghostty`, whose version test fails if the bindings were not regenerated. `TACO_GHOSTTY_DIR` points the build at a library built by hand.
 
 ## Rules for agents
 
 - **Every launch of the app by an agent is hidden** (`TACO_SHELLS_BACKGROUND_WINDOW=1`). Nothing goes on Lucas's screen; anything about how the window looks goes to a person, or to the images above.
 - **Never install over, or write into, the apps and folders in daily use**: `/Applications/Taco Shells.app`, `/Applications/Taco Shells Dev.app`, `~/.taco-shells`, `~/.taco-shells-dev`, `~/.claude`. `cargo xtask install`, the rehearsal's click-through, `promote` and `try-stable` are Lucas's.
 - **Kill only processes you started, by pid.** Never `pkill -f` or `killall`: several sessions share this Mac.
-- **No "N times faster" against the Electron app's figures.** `cargo xtask measure` ends a delay when the change reaches the view's state, not a shown frame.
+- **No speed claims from `cargo xtask measure`.** It ends a delay when the change reaches the view's state, not a shown frame.
 
 ## Traps
 
