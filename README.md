@@ -10,9 +10,6 @@ Your terminals sit in a list instead of tabs. Each row shows whether its agent i
 </picture>
 
 It needs a Mac with Apple silicon and macOS 12 or later. There's more to look at on [tacoshells.dev](https://tacoshells.dev).
-
-It isn't at 1.0 yet. I use it all day, but so far it has mostly run on my own Mac, so you may hit a rough edge. [Tell me](https://github.com/ldelvoye/taco-shells/issues) when you do.
-
 ## Installing
 
 Paste this into a terminal:
@@ -96,7 +93,7 @@ I'm [Lucas](https://lucasdelvoye.com), and this is a personal project. VS Code's
 
 ## Contributing
 
-[The contributing guide](docs/CONTRIBUTING.md) covers building it, the checks to run and where to start reading. What's planned is in [the roadmap](docs/ROADMAP.md).
+Found a bug, or missing something? [Open an issue](https://github.com/ldelvoye/taco-shells/issues). [The contributing guide](docs/CONTRIBUTING.md) covers building it, the checks to run and where to start reading. What's planned is in [the roadmap](docs/ROADMAP.md).
 
 ## License
 
