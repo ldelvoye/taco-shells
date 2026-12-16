@@ -10,6 +10,7 @@ Your terminals sit in a list instead of tabs. Each row shows whether its agent i
 </picture>
 
 It needs a Mac with Apple silicon and macOS 12 or later. There's more to look at on [tacoshells.dev](https://tacoshells.dev).
+
 ## Installing
 
 Paste this into a terminal:
