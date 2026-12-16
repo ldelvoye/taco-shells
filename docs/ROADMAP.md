@@ -4,8 +4,7 @@ The big features are in. 1.0 is the first release meant for people other than it
 
 1. **A first run by someone who is not the author.** On a clean Mac or a clean user account: the install command from the README, the first launch, setting up Agent Activity, one agent session, and an update to a newer release. Everything so far has run on one machine with one setup; write down each place that turns out to assume it, and fix those.
 2. **The release page's roadmap.** The page is live at `tacoshells.dev`, from its own repository, `ldelvoye/tacoshells.dev`, and shows the app as it is now. Still to do: give the page a roadmap with more detail than a list.
-3. **Docs for a stranger.** The README and the contributor notes read through by someone arriving cold, and working notes that only served the build cleared out.
-4. **1.0.0, set by hand and promoted.** No commit moves the version to 1.0.0; it is set by hand, on a build that has been through every step above.
+3. **1.0.0, set by hand and promoted.** No commit moves the version to 1.0.0; it is set by hand, on a build that has been through every step above.
 
 Everything in the sections below can come after 1.0.
 
