@@ -1,16 +1,17 @@
 # Taco Shells
 
-A terminal manager for macOS.
+A terminal app for Mac, made for running several Claude Code sessions at once.
 
-I like VS Code's terminal manager: a sidebar list where splits show up as coupled rows, each with its own status. It's the only thing I've found that makes running two Claude Code sessions side by side legible. What I don't like is that it comes with an editor attached, and popping the terminal out into its own window leaves the sidebar behind.
+Your terminals sit in a list instead of tabs. Each row shows whether its agent is working, waiting for you or done, and a panel beside the terminal keeps a readable record of what each agent did.
 
-So I'm building just that part as its own app.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/window-dark.png">
+  <img src="docs/images/window-light.png" alt="The Taco Shells window: a list of terminals on the left, a Claude Code session in the middle, and Agent Activity on the right with a map of the agents">
+</picture>
 
-Taco Shells shows your terminals as a list of rows instead of tabs. Each row names its terminal by its folder, or by the agent running in it, and clicking a row shows that terminal. Hover a row for a trash can that closes it; "+ New terminal" at the top of the list opens one.
+It needs a Mac with Apple silicon and macOS 12 or later. There's more to look at on [tacoshells.dev](https://tacoshells.dev).
 
-Gather rows into tab groups: right-click a row and choose New group. A group draws as a tray with its name and how many terminals it holds. Click its header to collapse it, hover the header for a + that opens a terminal inside it, and right-click it to rename it or ungroup it. Drag a row to move it, or to drop it into or out of a group; a slot opens where it will land.
-
-The Terminals list and Agent Activity are panels. Drag a panel by its title to the left, right or bottom edge, drag its inner edge to resize it, and show or hide it from the strip of icons down the left side, which also opens Settings and Keyboard shortcuts. cmd+B shows or hides the terminal list.
+It isn't at 1.0 yet. I use it all day, but so far it has mostly run on my own Mac, so you may hit a rough edge. [Tell me](https://github.com/ldelvoye/taco-shells/issues) when you do.
 
 ## Installing
 
@@ -20,70 +21,83 @@ Paste this into a terminal:
 curl -fsSL https://github.com/ldelvoye/taco-shells/releases/latest/download/install.sh | sh
 ```
 
-It downloads the latest stable release, puts Taco Shells in Applications and opens it. [The script](install.sh) is short enough to read first. It needs a Mac with Apple silicon.
+It downloads the latest release, puts Taco Shells in Applications and opens it. [The script](install.sh) is short enough to read first.
 
-To install by hand, download the zip from [the latest release](https://github.com/ldelvoye/taco-shells/releases/latest), unzip it and drag Taco Shells into Applications. A copy downloaded in a browser won't open yet: the app is signed only ad-hoc and isn't notarised, so macOS reports it as damaged and offers no way past it. One command fixes that:
+**The app isn't notarised by Apple**, which takes a paid developer account. The command above works anyway. If you download the zip from [the latest release](https://github.com/ldelvoye/taco-shells/releases/latest) in a browser instead, macOS will say the app is damaged. It isn't, and this clears it once the app is in Applications:
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/Taco Shells.app"
 ```
 
-Releases marked as pre-releases are points in the project's history rather than builds to install; they carry no download.
+## What you get
 
-## Updates
+### See which agent needs you
 
-The app checks for a new release every six hours and downloads it in the background. When it's ready, a "Restart to update" button and an Update menu appear, and nothing changes until you choose to restart. Every update must carry a valid signature from one of the release keys. If one doesn't, it's refused, nothing is installed, and the app says so once for that version.
+Each row running Claude Code carries a small mark: a turning ring while it works, a red dot when it's waiting for you, and a green check when it finished something you haven't looked at yet. When any agent is waiting, the title bar says how many.
 
-## Agent Activity
+### Agent Activity
 
-Agent Activity follows the terminal you have selected when an agent such as Claude Code runs in it. A card at the top says what the agent is doing now. Below it, Shared lists what the agent shared or the app noticed: files, images, links and pull requests, with whether a pull request was open or merged when last seen. Click a thing to open it in the middle, or a link in your browser. Below that is the log: what you asked, the notes the agent writes when it finishes a piece of work, and its steps folded under each note, with any that failed marked. The first time an agent shows up, Agent Activity offers to set it up for you.
+A panel that follows the terminal you have selected, so you can catch up without scrolling back through it. From top to bottom:
 
-Right-click a row running Claude Code and choose Fork with Claude to start a copy of that conversation in a new terminal.
+- **What it's doing now**, in one line the agent writes itself.
+- **The agent map.** Every agent, the subagents it sent out, and the messages agents passed each other. Click an agent to go to its terminal, or a subagent to see only its steps. Full view opens the map in the middle of the window.
+- **Shared.** The files, images, links and pull requests the agent handed you. Click one to open it. A pull request shows whether it was open or merged when last seen.
+- **The log.** What you asked, the notes the agent wrote as it finished each piece of work, and its steps folded under each note.
+
+The app supports Claude Code today. Any other agent runs as it would in any terminal, without the marks or this panel.
+
+### Groups
+
+Right-click a row and choose New group to gather terminals under a name. Click a group's name to collapse it, right-click it to rename or ungroup it, and drag rows or whole groups to rearrange them.
+
+### It comes back as you left it
+
+Quit and reopen, and the same terminals return in the same folders and groups. With Agent Activity on, a terminal that was running Claude Code picks its conversation up again. To start empty each time, turn off "Reopen my terminals" in Settings.
+
+You can also right-click a row and choose Fork with Claude to continue a copy of its conversation in a new terminal.
 
 ## Setting up Claude Code
 
-Turn Agent Activity on with the "Agent Activity in this app's terminals" switch on the settings page, or with Set Up Claude Code in the Agents menu. When Claude Code is running in a terminal but isn't set up, the app also offers a Set up button beside it.
+Agent Activity is off until you turn it on. Use the switch in Settings, or the Set up button that appears beside a terminal running Claude Code. Then start Claude Code in a new terminal, since the ones already open don't pick it up. It needs Claude Code 2.1.280 or later.
 
-Set up installs nothing into Claude Code. The app keeps its own plugin in `~/.taco-shells/claude-plugin`, and while the switch is on, every new terminal hands that folder to Claude Code through `CLAUDE_CODE_PLUGIN_DIRS`. Terminals that were already open keep what they started with, so start Claude Code in a new terminal after setting up.
+In the app's terminals, and only there, Claude Code then loads a small plugin from the app's own folder. The plugin tells the app what the agent is doing. It also gives the agent a few tools: to write a note, share a file, look at the map, and see what your other sessions in the app are working on.
 
-Set up edits your Claude Code `settings.json` only when it has to, and the app tells you when it did ("One line changed in …"). If your settings set `CLAUDE_CODE_PLUGIN_DIRS` in their `env` block, which would hide the app's folder, Set up adds the folder to that value. Switching Agent Activity off takes it back out, but only while the line is still exactly what the app wrote. Managed settings are never edited.
+When an agent stops after real work without leaving a note, the app asks it for one, which takes it a short extra turn. "Ask for a note" in Settings turns that off.
 
-The app finds Claude Code's settings in `CLAUDE_CONFIG_DIR` when that's set in the app's own environment, and in `~/.claude` otherwise. Claude Code 2.1.280 or later is needed; with an older one, the Agents menu says so.
+## What it stores, changes and sends
 
-## Seeing which session needs you
+**On your Mac.** Everything lives in `~/.taco-shells`: your settings, the list of terminals, and the activity logs, which hold your prompts, the agent's notes, what it shared and a line for each step it took. Only your user account can read the logs. Closing a terminal doesn't delete its log. Logs are deleted after 30 days without a change, apart from the current one in a terminal you still have open.
 
-Each row running an agent carries a small mark: a turning ring while it works, a red dot with a ripple when it is waiting for you, and a green check when it has finished a turn you have not looked at yet. A row with no agent, or one you have already looked at, has no mark. When any agent is waiting, the title bar shows a red "N waiting" pill counting them.
+**In Claude Code's files.** Normally nothing. The app's terminals tell Claude Code where the plugin is through an environment variable, `CLAUDE_CODE_PLUGIN_DIRS`, so your `~/.claude` stays as it is. There's one exception. If your Claude Code `settings.json` sets that same variable, yours wins and the plugin never loads, so the app adds its folder to your value and tells you it did. Turning Agent Activity off removes it again, unless you've changed that setting in the meantime. The app also reads Claude Code's list of running sessions, to know their names.
 
-## Picking up where you left off
+**Over the network.** The app contacts GitHub to look for a new version shortly after it opens and every six hours, and to download one. That's all it sends or fetches: there are no analytics and no crash reports. The plugin talks to the app inside your Mac only. Claude Code itself still talks to Anthropic, as it does in any terminal.
 
-Quit Taco Shells and open it again, and your terminals come back as you left them: the same rows in the same order, each in its directory, in the same tab groups (with their names, and collapsed or open as they were), with the same row selected and the panels where you put them.
+**Updates.** A new version downloads in the background, and nothing changes until you choose to restart. The app refuses any update that isn't signed with the project's key.
 
-A terminal that was running Claude Code when you quit starts it again with `claude --resume`, in the directory the conversation began in, so the conversation picks up where it stopped. This needs Agent Activity on, since that is how the app learns which conversation each terminal holds: when the app starts with it off, every terminal comes back as a plain shell. A terminal where Claude Code had already exited comes back as a plain shell too.
+**Removing it.** Turn Agent Activity off first, so any change to your Claude Code settings is undone. Then quit, drag Taco Shells to the Trash and delete `~/.taco-shells`.
 
-If a resumed Claude Code does not load the app's plugin, Agent Activity says so for that terminal, and the conversation stays with the terminal for as long as Claude Code keeps running there, so the next launch resumes it again.
+## Settings and shortcuts
 
-Agent Activity comes back with its terminal: the asks, steps, notes and Shared are all kept across a relaunch. A terminal's activity is deleted only when you close that terminal.
+Open Settings from the sliders icon at the bottom left, or with cmd+comma. Every keyboard shortcut is listed there too, and can be changed. The ones to know first are cmd+T for a new terminal, cmd+W to close one, cmd+shift+] and cmd+shift+[ to move between them, and cmd+B to hide the list.
 
-To start with an empty window instead, turn off "Reopen my terminals" in Settings, or set `"restoreOnLaunch": false`. With it off nothing is restored, and the Agent Activity of the old terminals is deleted at launch.
+Both panels can sit on the left, right or bottom edge: drag them by their title.
 
-## Settings
+If you'd rather edit files, the settings are in `~/.taco-shells/settings.json` and `~/.taco-shells/keybindings.json`. Changes apply when you save, comments are fine, and the app tells you about any value it can't use.
 
-Settings live in `~/.taco-shells/settings.json` and `~/.taco-shells/keybindings.json`, written with every default on first launch. An edit applies as soon as you save the file, and comments and trailing commas are fine. Anything you leave out keeps its default. A value the app can't use is reported, and the default stays until you fix it. `"theme": "system"` follows macOS; `"light"` or `"dark"` pins it. In `keybindings.json`, binding a key to `null` turns it off. The settings page writes to the same file and keeps your comments.
+## Good to know
 
-## Building it yourself
+- Closing a terminal or quitting the app ends what runs in it, as closing a terminal window does. A job started with `nohup` or inside `tmux` keeps running.
+- There's no search inside a terminal yet.
+- Shortcuts that use symbols expect a US keyboard layout.
 
-It needs [rustup](https://rustup.rs). From the repo:
+## Why
 
-```sh
-rustup toolchain install   # the Rust version rust-toolchain.toml pins
-cargo xtask run       # build and start the app from target/
-cargo xtask install   # a release build in Applications
-```
+I'm [Lucas](https://lucasdelvoye.com), and this is a personal project. VS Code's terminal list was the only thing I'd found that made several Claude Code sessions easy to follow, but it comes with an editor attached. So I built that part as its own app, and it grew from there.
 
-A build from the working tree is **Taco Shells Dev**, a separate app that sits beside the released one and reads its own config, `~/.taco-shells-dev`, so developing it never disturbs the copy you use. `TACO_SHELLS_CONFIG_DIR` points either app at another folder.
+## Contributing
 
-[AGENTS.md](AGENTS.md) covers the rest: testing, the two apps, and how versions and releases work. It's written for coding agents, but you're welcome to read it.
+[The contributing guide](docs/CONTRIBUTING.md) covers building it, the checks to run and where to start reading. What's planned is in [the roadmap](docs/ROADMAP.md).
 
 ## License
 
-MIT.
+[MIT](LICENSE). The terminal emulation is [Ghostty](https://ghostty.org)'s library, and the window is built with [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui).
