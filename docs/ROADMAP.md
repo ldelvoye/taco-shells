@@ -31,6 +31,7 @@ Every update is checked against a main key and a spare kept off the laptop. What
 
 # Agent Activity
 
+- Make it easy to tell which folder Claude Code or Codex is working in, especially with two worktrees of the same repo open side by side. Decide when a row should show the folder name or a longer path, how to follow directory changes, and how to avoid repeating a project name already in the title.
 - Which agent a terminal is running, at a glance. Once a second agent is supported and people run two side by side, a row should show whether it holds Claude Code, Codex or another agent, for instance an icon per agent beside the session marker. Grouping terminals by agent automatically could build on the same thing. Waits for a second harness: Claude Code is the only one today, so there is nothing to tell apart.
 - The Shared section as a menu: a place where you see the important things your agents have shared at a glance, instead of reading down a list. Today Shared is a plain list of what an agent gave you. Turning it into a menu needs design of its own before anything is built. Still to decide: what makes a shared item important, how items from several agents sit together, and what opening one does.
 - A subagent's steps out of its agent's log. The map now knows which subagent took each step and shows them when the log is narrowed to that subagent, but the log itself still mixes every subagent's steps into its agent's. Still to decide: whether they leave the log altogether or fold under a line per subagent.
