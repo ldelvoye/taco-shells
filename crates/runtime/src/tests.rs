@@ -3,8 +3,9 @@ use std::time::{Duration, Instant};
 
 use taco_ghostty::{Snapshot, Step, Terminal};
 use taco_protocol::{
-    CellSize, CursorShape, Rgb, RuntimeAnswer, RuntimeCommand, RuntimeQuery, RuntimeReport,
-    TerminalColors, TerminalEvent, TerminalId, TerminalRequest, TerminalSize, TerminalStart,
+    CellSize, CursorShape, ProgramState, ProgramStatusKind, Rgb, RuntimeAnswer, RuntimeCommand,
+    RuntimeQuery, RuntimeReport, TerminalColors, TerminalEvent, TerminalId, TerminalRequest,
+    TerminalSize, TerminalStart,
 };
 
 use crate::core::{Core, Effect, Input};
@@ -98,6 +99,99 @@ fn output(core: &mut Core<FakeShells>, name: &str, data: &[u8], now: Instant) ->
         data: data.to_vec(),
     };
     core.handle(input, now)
+}
+
+#[test]
+fn program_status_is_passive_and_keeps_each_report_in_order() {
+    let (mut core, now) = opened(&["a"]);
+    let working = b"\x1b]7501;state=working:app=example\x07";
+    let off = output(&mut core, "a", working, now);
+    assert!(reports(&off).is_empty());
+
+    let enable = RuntimeCommand::ProgramStatusEnabled(true);
+    core.handle(Input::Command(enable), now);
+    output(&mut core, "a", b"\x1b]750", now);
+    let bytes = b"1;?\x1b\\\x1b[5n\x1b]7501;state=blocked:app=example:kind=question:id=start/menu\x07\x1b]7501;state=clear:id=start/menu\x1b\\";
+    let effects = output(&mut core, "a", bytes, now);
+    let terminal = id("a");
+    let written = &core.shells_mut().written;
+    assert_eq!(written, &[(terminal.clone(), b"\x1b[0n".to_vec())]);
+    let observed = reports(&effects);
+    let [
+        RuntimeReport::ProgramStatus {
+            id: first,
+            status: blocked,
+        },
+        RuntimeReport::ProgramStatus {
+            id: second,
+            status: cleared,
+        },
+    ] = observed.as_slice()
+    else {
+        panic!("expected two status reports, got {observed:?}");
+    };
+    assert_eq!(first, &terminal);
+    assert_eq!(second, &terminal);
+    assert_eq!(blocked.app, "example");
+    assert_eq!(blocked.record_id, "start/menu");
+    assert_eq!(blocked.state, ProgramState::Blocked);
+    assert_eq!(blocked.kind, Some(ProgramStatusKind::Question));
+    assert_eq!(cleared.state, ProgramState::Clear);
+    assert_eq!(cleared.record_id, "start/menu");
+    assert!(cleared.app.is_empty());
+
+    let mut burst = String::new();
+    for index in 0..65 {
+        let record = format!("\x1b]7501;state=working:app=example:id={index}\x07");
+        burst.push_str(&record);
+    }
+    burst.push_str("\x1b]7501;state=done:app=example\x07");
+    let repeated_idle = "\x1b]7501;state=idle:app=example\x07".repeat(80);
+    burst.push_str(&repeated_idle);
+    let data = burst.as_bytes();
+    let effects = output(&mut core, "a", data, now);
+    let kept = reports(&effects);
+    assert_eq!(kept.len(), 64);
+    let RuntimeReport::ProgramStatus { status, .. } = kept[0] else {
+        panic!("missing oldest retained report");
+    };
+    assert_eq!(status.record_id, "3");
+    let [
+        RuntimeReport::ProgramStatus { status: done, .. },
+        RuntimeReport::ProgramStatus { status: idle, .. },
+    ] = &kept[62..]
+    else {
+        panic!("missing completion");
+    };
+    assert_eq!(done.state, ProgramState::Done);
+    assert_eq!(idle.state, ProgramState::Idle);
+
+    let start_b = start("b");
+    let open = RuntimeCommand::Open(start_b);
+    core.handle(Input::Command(open), now);
+    let active = output(&mut core, "b", working, now);
+    let new_reports = reports(&active);
+    assert!(
+        matches!(new_reports.as_slice(), [RuntimeReport::ProgramStatus { id, .. }] if id.0 == "b")
+    );
+    let repeated = output(&mut core, "b", working, now);
+    assert!(reports(&repeated).is_empty());
+    let disable = RuntimeCommand::ProgramStatusEnabled(false);
+    let disabled = core.handle(Input::Command(disable), now);
+    let clears = reports(&disabled);
+    for name in ["a", "b"] {
+        assert!(clears.iter().any(|report| matches!(
+            report,
+            RuntimeReport::ProgramStatus { id, status }
+                if id.0 == name && status.state == ProgramState::Clear && status.record_id.is_empty()
+        )));
+    }
+    let after = output(&mut core, "b", working, now);
+    assert!(reports(&after).is_empty());
+    let enable = RuntimeCommand::ProgramStatusEnabled(true);
+    core.handle(Input::Command(enable), now);
+    let restarted = output(&mut core, "b", working, now);
+    assert_eq!(reports(&restarted).len(), 1);
 }
 
 fn request(core: &mut Core<FakeShells>, request: TerminalRequest, now: Instant) -> Vec<Effect> {

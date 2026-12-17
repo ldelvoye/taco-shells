@@ -3,8 +3,9 @@ use std::time::{Duration, Instant};
 
 use taco_ghostty::{Snapshot, Terminal};
 use taco_protocol::{
-    CellSize, CursorShape, RuntimeAnswer, RuntimeCommand, RuntimeQuery, RuntimeReport,
-    TerminalColors, TerminalEvent, TerminalId, TerminalRequest, TerminalSize, TerminalStart,
+    CellSize, CursorShape, ProgramState, ProgramStatus, RuntimeAnswer, RuntimeCommand,
+    RuntimeQuery, RuntimeReport, TerminalColors, TerminalEvent, TerminalId, TerminalRequest,
+    TerminalSize, TerminalStart,
 };
 
 use crate::shells::Shells;
@@ -70,6 +71,7 @@ struct Screen {
     cell: CellSize,
     view: View,
     reported_title: Option<String>,
+    reported_status: Option<ProgramStatus>,
     reported_directory: String,
     shell_checked: Option<Instant>,
     shell_due: bool,
@@ -81,6 +83,7 @@ pub struct Core<S: Shells> {
     shells: S,
     screens: HashMap<TerminalId, Screen>,
     scrollback: usize,
+    program_status_enabled: bool,
     colors: Option<TerminalColors>,
     /// The cursor's shape and blink when a program has not chosen them; the library's until the app pushes them.
     cursor_defaults: Option<(CursorShape, bool)>,
@@ -93,6 +96,7 @@ impl<S: Shells> Core<S> {
             shells,
             screens: HashMap::new(),
             scrollback: DEFAULT_SCROLLBACK,
+            program_status_enabled: false,
             colors: None,
             cursor_defaults: None,
             effects: Vec::new(),
@@ -152,6 +156,7 @@ impl<S: Shells> Core<S> {
     fn command(&mut self, command: RuntimeCommand) {
         match command {
             RuntimeCommand::Open(start) => self.open(start),
+            RuntimeCommand::ProgramStatusEnabled(enabled) => self.set_program_status(enabled),
             RuntimeCommand::Close { id } => self.shells.close(&id),
             RuntimeCommand::Scrollback { lines } => self.set_scrollback(lines as usize),
             RuntimeCommand::Colors(colors) => self.set_colors(colors),
@@ -222,6 +227,7 @@ impl<S: Shells> Core<S> {
             cell: NO_CELL,
             view: View::None,
             reported_title: None,
+            reported_status: None,
             reported_directory: directory.clone(),
             shell_checked: None,
             shell_due: false,
@@ -248,6 +254,11 @@ impl<S: Shells> Core<S> {
         }
         // The runtime's screen answers a program's questions: a view is not always there to.
         terminal.answer_queries()?;
+        if self.program_status_enabled
+            && let Err(error) = terminal.set_program_status(true)
+        {
+            eprintln!("could not enable program status: {error}");
+        }
         Ok(terminal)
     }
 
@@ -262,7 +273,21 @@ impl<S: Shells> Core<S> {
             self.shells.write(&id, &replies);
         }
 
+        let statuses = screen.terminal.take_program_statuses();
         let title = screen.terminal.take_title();
+        if self.program_status_enabled {
+            for status in statuses {
+                if screen.reported_status.as_ref() == Some(&status) {
+                    continue;
+                }
+                screen.reported_status = Some(status.clone());
+                let report = RuntimeReport::ProgramStatus {
+                    id: id.clone(),
+                    status,
+                };
+                self.effects.push(Effect::Report(report));
+            }
+        }
         match title {
             Ok(Some(title)) => self.titled(&id, title),
             Ok(None) => {}
@@ -327,6 +352,9 @@ impl<S: Shells> Core<S> {
 
         let at_prompt = self.shells.at_prompt(id);
         if at_prompt != screen.reported_at_prompt {
+            if at_prompt {
+                screen.reported_status = None;
+            }
             screen.reported_at_prompt = at_prompt;
             self.report(RuntimeReport::PromptChanged {
                 id: id.clone(),
@@ -474,6 +502,32 @@ impl<S: Shells> Core<S> {
         if let View::Attached = screen.view {
             self.effects
                 .push(Effect::Event(TerminalEvent::Cleared { id }));
+        }
+    }
+
+    fn set_program_status(&mut self, enabled: bool) {
+        if self.program_status_enabled == enabled {
+            return;
+        }
+        self.program_status_enabled = enabled;
+        for (id, screen) in &mut self.screens {
+            if let Err(error) = screen.terminal.set_program_status(enabled) {
+                eprintln!("could not set program status for {}: {error}", id.0);
+            }
+            if !enabled {
+                screen.reported_status = None;
+                let status = ProgramStatus {
+                    app: String::new(),
+                    record_id: String::new(),
+                    state: ProgramState::Clear,
+                    kind: None,
+                };
+                let clear = RuntimeReport::ProgramStatus {
+                    id: id.clone(),
+                    status,
+                };
+                self.effects.push(Effect::Report(clear));
+            }
         }
     }
 

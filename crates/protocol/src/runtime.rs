@@ -4,6 +4,31 @@ use crate::colors::TerminalColors;
 use crate::ids::TerminalId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramStatusKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramStatus {
+    pub app: String,
+    pub record_id: String,
+    pub state: ProgramState,
+    pub kind: Option<ProgramStatusKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
     pub cols: u16,
     pub rows: u16,
@@ -46,6 +71,7 @@ pub enum RuntimeCommand {
         lines: u32,
     },
     Colors(TerminalColors),
+    ProgramStatusEnabled(bool),
     /// The cursor a terminal shows when its program has not chosen one, or has given its choice back.
     CursorDefaults {
         shape: CursorShape,
@@ -89,6 +115,10 @@ pub enum RuntimeAnswer {
 /// What the runtime sends the app on the control connection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RuntimeReport {
+    ProgramStatus {
+        id: TerminalId,
+        status: ProgramStatus,
+    },
     /// The starting directory is the terminal's first directory report.
     Started {
         id: TerminalId,
