@@ -24,7 +24,8 @@ pub enum AgentSignal {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentRow {
     pub harness: HarnessId,
-    pub session_id: String,
+    /// A terminal can report activity without identifying its session.
+    pub session_id: Option<String>,
     pub state: RowState,
     /// When `state` began, in milliseconds since the Unix epoch.
     pub state_since_ms: u64,

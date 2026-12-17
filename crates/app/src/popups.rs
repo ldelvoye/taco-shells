@@ -113,7 +113,8 @@ fn row_items(
     look: &Look,
     cx: &mut Context<WindowView>,
 ) -> Vec<AnyElement> {
-    let forks = can_fork(&drawn.agent_rows, &drawn.agents, terminal);
+    let agent = drawn.agent_rows.get(terminal);
+    let forks = can_fork(agent, &drawn.agents);
     let agent_name = agent_name_of(terminal, drawn);
     let fork_label = format!("Fork with {agent_name}");
     let forked = terminal.clone();

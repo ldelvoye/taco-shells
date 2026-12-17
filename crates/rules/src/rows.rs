@@ -22,15 +22,11 @@ pub fn waiting_count(rows: &BTreeMap<TerminalId, AgentRow>) -> usize {
 }
 
 /// Whether a row offers Fork: its agent forks and its session has a conversation to copy.
-pub fn can_fork(
-    rows: &BTreeMap<TerminalId, AgentRow>,
-    agents: &BTreeMap<HarnessId, AgentLabel>,
-    terminal: &TerminalId,
-) -> bool {
-    let Some(row) = rows.get(terminal) else {
+pub fn can_fork(row: Option<&AgentRow>, agents: &BTreeMap<HarnessId, AgentLabel>) -> bool {
+    let Some(row) = row else {
         return false;
     };
-    if !row.has_conversation {
+    if row.session_id.is_none() || !row.has_conversation {
         return false;
     }
     let label = agents.get(&row.harness);
@@ -45,7 +41,7 @@ mod tests {
     fn row(state: RowState, has_conversation: bool) -> AgentRow {
         AgentRow {
             harness: HarnessId("claude".into()),
-            session_id: "s".into(),
+            session_id: Some("s".into()),
             state,
             state_since_ms: 0,
             has_conversation,
@@ -81,9 +77,11 @@ mod tests {
                 forks: false,
             },
         )]);
-        assert!(can_fork(&rows, &forking, &a));
-        assert!(!can_fork(&rows, &forking, &b));
-        assert!(!can_fork(&rows, &not_forking, &a));
-        assert!(!can_fork(&rows, &forking, &id("shell")));
+        let first = rows.get(&a);
+        let second = rows.get(&b);
+        assert!(can_fork(first, &forking));
+        assert!(!can_fork(second, &forking));
+        assert!(!can_fork(first, &not_forking));
+        assert!(!can_fork(None, &forking));
     }
 }

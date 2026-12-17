@@ -134,7 +134,8 @@ impl Workspace {
 
     // Refused by the same rule the window greys Fork out with, so a stale click opens nothing rather than something that is not a fork.
     fn fork(&mut self, source: &TerminalId, out: &mut Vec<Outbound>) -> (bool, Option<TabGroupId>) {
-        if !can_fork(&self.rows, &self.agents, source) {
+        let row = self.rows.get(source).map(|row| &row.shown);
+        if !can_fork(row, &self.agents) {
             return refused();
         }
         let Some(arrangement) = &self.arrangement else {
