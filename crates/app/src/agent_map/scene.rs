@@ -53,6 +53,7 @@ pub(crate) struct BoxGroup {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AgentBox {
     pub(crate) terminal: TerminalId,
+    pub(crate) linked: bool,
     pub(crate) name: String,
     pub(crate) state: RowState,
     pub(crate) group: Option<BoxGroup>,
@@ -183,7 +184,7 @@ pub(crate) fn scene_of(map: &AgentMap, boxes: &[AgentBox], layout: &Layout<BodyK
     let scene_boxes = boxes_in(boxes, layout);
     let dots = dots_in(map, boxes, layout);
     let mut lines = solid_lines(map, &dots, layout);
-    let (talk_lines, badges) = talk_links(map, layout, &scene_boxes);
+    let (talk_lines, badges) = talk_links(map, boxes, layout, &scene_boxes);
     lines.extend(talk_lines);
     let members = members_by_group(boxes);
     let groups = groups_in(&scene_boxes, &dots, &members);
@@ -206,12 +207,24 @@ pub(crate) fn talk_ends(talk: &MapTalk) -> (BoxKey, BoxKey) {
     (own, peer)
 }
 
-pub(super) fn is_boxed(boxes: &[AgentBox], terminal: &TerminalId) -> bool {
-    boxes.iter().any(|one| one.terminal == *terminal)
+pub(super) fn linked_box<'a>(boxes: &'a [AgentBox], terminal: &TerminalId) -> Option<&'a AgentBox> {
+    boxes
+        .iter()
+        .find(|one| one.linked && one.terminal == *terminal)
+}
+
+// Filter at layout and drawing time so hiding a talk never renumbers the other map targets.
+pub(super) fn drawn_ends(talk: &MapTalk, boxes: &[AgentBox]) -> Option<(BoxKey, BoxKey)> {
+    linked_box(boxes, &talk.terminal)?;
+    if let MapPeer::Terminal(other) = &talk.peer {
+        linked_box(boxes, other)?;
+    }
+    let ends = talk_ends(talk);
+    Some(ends)
 }
 
 pub(super) fn extra_reach(boxes: &[AgentBox], terminal: &TerminalId) -> Option<f32> {
-    let one = boxes.iter().find(|one| one.terminal == *terminal)?;
+    let one = linked_box(boxes, terminal)?;
     let half = box_width(&one.name) / 2.0;
     let beyond = half - ARC_BOX_HALF_WIDTH;
     Some(beyond.max(0.0))
@@ -428,13 +441,16 @@ fn visible_middle(from: Point, from_half: (f32, f32), to: Point, to_half: (f32, 
 
 fn talk_links(
     map: &AgentMap,
+    boxes: &[AgentBox],
     layout: &Layout<BodyKey>,
     scene_boxes: &[SceneBox],
 ) -> (Vec<SceneLine>, Vec<SceneBadge>) {
     let mut lines = Vec::new();
     let mut badges = Vec::new();
     for (index, talk) in map.talks.iter().enumerate() {
-        let (own, peer) = talk_ends(talk);
+        let Some((own, peer)) = drawn_ends(talk, boxes) else {
+            continue;
+        };
         let from_half = box_half(scene_boxes, &own);
         let to_half = box_half(scene_boxes, &peer);
         let own_key = BodyKey::from(own);

@@ -268,7 +268,7 @@ impl WindowView {
                 cx.notify();
             }
             WindowOutput::AgentMap(map) => {
-                self.update_map(Some(map));
+                self.receive_map(map);
                 cx.notify();
             }
             WindowOutput::MapAsk(asked) => self.map_asked(asked, cx),
@@ -367,7 +367,6 @@ impl WindowView {
         let now = Instant::now();
         self.done_checks.note(&self.shown.drawn, &state, now);
         self.shown.drawn = state;
-        self.update_map(None);
         cx.notify();
     }
 

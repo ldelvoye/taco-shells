@@ -1,10 +1,9 @@
-use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::Context;
 use taco_protocol::{
-    AgentMap, DrawnState, LookPlace, MapPeer, MapSubagent, Row, RowState, TabGroup, TerminalId,
+    AgentMap, DrawnState, LookPlace, MapSubagent, Row, RowState, TabGroup, TerminalId,
 };
 use taco_rules::selected_terminal;
 
@@ -75,8 +74,6 @@ struct PlaceState {
 /// The map's layout, this frame's scene, its cameras, and what the user has done to it.
 pub(super) struct MapState {
     layout: Layout<BodyKey>,
-    source: Rc<AgentMap>,
-    status_only: BTreeSet<TerminalId>,
     /// Whether the workspace has sent its first map.
     map_received: bool,
     /// Whether the first map has been placed at rest in one go; every later change settles live, a few steps a frame.
@@ -183,38 +180,11 @@ impl PlaceState {
     }
 }
 
-fn visible_map(source: &Rc<AgentMap>, hidden: &BTreeSet<TerminalId>) -> Rc<AgentMap> {
-    if hidden.is_empty() {
-        return source.clone();
-    }
-    let mut map = AgentMap::default();
-    for agent in &source.agents {
-        if !hidden.contains(&agent.terminal) {
-            map.agents.push(agent.clone());
-        }
-    }
-    for talk in &source.talks {
-        if hidden.contains(&talk.terminal) {
-            continue;
-        }
-        if let MapPeer::Terminal(peer) = &talk.peer
-            && hidden.contains(peer)
-        {
-            continue;
-        }
-        map.talks.push(talk.clone());
-    }
-    map.ticks = source.ticks.clone();
-    Rc::new(map)
-}
-
 impl MapState {
     /// A map with nothing laid out and no camera yet.
     pub(super) fn new() -> Self {
         Self {
             layout: Layout::new(),
-            source: Rc::default(),
-            status_only: BTreeSet::new(),
             map_received: false,
             opened_at_rest: false,
             new_map: false,
@@ -366,6 +336,7 @@ impl WindowView {
             );
             boxes.push(AgentBox {
                 terminal: row.terminal.clone(),
+                linked: agent_row.session_id.is_some(),
                 name,
                 state: state_on_map(agent_row.state, agent_row.has_conversation),
                 group: group_of(row, &arrangement.tab_groups),
@@ -374,18 +345,9 @@ impl WindowView {
         boxes
     }
 
-    /// The graph and the rows that can show its records arrive separately.
-    pub(super) fn update_map(&mut self, received: Option<AgentMap>) {
-        let rows = &self.shown.drawn.agent_rows;
-        let unlinked = rows.iter().filter(|(_, row)| row.session_id.is_none());
-        let terminals = unlinked.map(|(terminal, _)| terminal);
-        if let Some(map) = received {
-            self.map.source = Rc::new(map);
-        } else if terminals.clone().eq(self.map.status_only.iter()) {
-            return;
-        }
-        self.map.status_only = terminals.cloned().collect();
-        self.activity.map = visible_map(&self.map.source, &self.map.status_only);
+    /// Keeps a map the workspace sent.
+    pub(super) fn receive_map(&mut self, map: AgentMap) {
+        self.activity.map = Rc::new(map);
         self.map.note_new_map();
     }
 
@@ -807,7 +769,7 @@ mod tests {
 
     #[test]
     fn a_status_only_box_has_no_subagents_or_talks_from_its_previous_session() {
-        use taco_protocol::MapTalk;
+        use taco_protocol::{MapPeer, MapTalk};
 
         let mut received = map_with(2);
         for (from, to) in [("t1", "t2"), ("t2", "t1"), ("t2", "t3")] {
@@ -818,25 +780,23 @@ mod tests {
                 messages: Vec::new(),
             });
         }
-        let stored = Rc::new(received);
-        let hidden = [terminal("t1")].into();
-        let visible = visible_map(&stored, &hidden);
-        assert_eq!(visible.talks, stored.talks[2..]);
-        assert!(visible.agents.is_empty());
-        let boxes = vec![AgentBox {
-            terminal: terminal("t1"),
-            name: "Review".into(),
-            state: RowState::Needs,
-            group: None,
-        }];
+        let mut boxes = Vec::new();
+        for name in ["t1", "t2", "t3"] {
+            boxes.push(AgentBox {
+                terminal: terminal(name),
+                linked: name != "t1",
+                name: name.into(),
+                state: RowState::Needs,
+                group: None,
+            });
+        }
         let mut state = MapState::new();
-        state.catch_up(&visible, boxes);
-        assert_eq!(state.scene.boxes.len(), 1);
-        assert_eq!(state.scene.boxes[0].state, Some(RowState::Needs));
+        state.catch_up(&received, boxes);
+        assert_eq!(state.scene.boxes.len(), 3);
         assert!(state.scene.dots.is_empty());
-        assert!(state.scene.lines.is_empty());
-        assert_eq!(stored.agents[0].subagents.len(), 2);
-        assert_eq!(stored.talks.len(), 3);
+        assert_eq!(state.scene.lines.len(), 1);
+        assert_eq!(state.scene.badges.len(), 1);
+        assert_eq!(state.scene.badges[0].talk, 2);
     }
 
     #[test]
@@ -904,6 +864,7 @@ mod tests {
     fn the_first_map_opens_at_rest_and_a_later_change_waits_while_the_pointer_is_on_a_map() {
         let boxes = vec![AgentBox {
             terminal: terminal("t1"),
+            linked: true,
             name: "t1".to_string(),
             state: RowState::Idle,
             group: None,
@@ -941,6 +902,7 @@ mod tests {
     fn a_map_that_arrived_since_the_last_frame_is_in_the_scene_and_still_opens_at_rest() {
         let boxes = vec![AgentBox {
             terminal: terminal("t1"),
+            linked: true,
             name: "t1".to_string(),
             state: RowState::Idle,
             group: None,

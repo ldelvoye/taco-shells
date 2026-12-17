@@ -14,6 +14,7 @@ fn terminal(name: &str) -> TerminalId {
 fn agent_box(name: &str) -> AgentBox {
     AgentBox {
         terminal: terminal(name),
+        linked: true,
         name: name.to_string(),
         state: RowState::Idle,
         group: None,
@@ -622,6 +623,7 @@ fn a_group_restored_at_once_untangles_from_lines_added_later_in_every_order() {
     // Three agents of one group arrive together with their two lines, as a saved map does. A fourth in another group, its subagent, and a line to it from two of the three then follow one at a time.
     let boxed = |name: &str, width: usize, group: &str, place: usize| AgentBox {
         terminal: terminal(name),
+        linked: true,
         name: "n".repeat(width),
         state: RowState::Idle,
         group: Some(BoxGroup {
