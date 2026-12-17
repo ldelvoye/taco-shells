@@ -1,11 +1,14 @@
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr;
 
-use taco_protocol::{CursorShape, Rgb, TerminalColors, TerminalSize};
+use taco_protocol::{CursorShape, ProgramStatus, Rgb, TerminalColors, TerminalSize};
 
 use crate::restore::{Restore, Step};
 use crate::sys;
+
+mod program_status;
 
 /// The longest unfinished sequence a snapshot can carry, kept well under the runtime's frame limit (`taco_wire::MAX_FRAME`). A snapshot inside a longer one fails until the sequence ends.
 const CONTINUATION_BYTES: usize = 16 * 1024 * 1024;
@@ -29,6 +32,7 @@ pub struct Cursor {
 #[derive(Default)]
 struct Effects {
     replies: Vec<u8>,
+    program_statuses: VecDeque<ProgramStatus>,
     title_changed: bool,
     /// What a program's size reports (CSI 14, 16 and 18 t) answer: the library asks for them rather than keeping them.
     rows: u16,
@@ -391,6 +395,10 @@ unsafe extern "C" fn on_write_pty(
 ) {
     let effects = unsafe { &mut *(userdata as *mut Effects) };
     let reply = unsafe { std::slice::from_raw_parts(data, len) };
+    // Advertising support makes some programs stop reporting idle through their titles.
+    if reply.starts_with(b"\x1b]7501;?") {
+        return;
+    }
     effects.replies.extend_from_slice(reply);
 }
 

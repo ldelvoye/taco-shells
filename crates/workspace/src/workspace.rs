@@ -290,7 +290,9 @@ impl Workspace {
             RuntimeReport::Exited { id, .. } => self.terminal_exited(&id, &mut out),
             RuntimeReport::Titled { id, title } => self.titled(&id, title, now_ms),
             RuntimeReport::PromptChanged { id, at_prompt } => self.prompt_changed(&id, at_prompt),
-            RuntimeReport::Submitted { .. } | RuntimeReport::Answer { .. } => {}
+            RuntimeReport::Submitted { .. }
+            | RuntimeReport::ProgramStatus { .. }
+            | RuntimeReport::Answer { .. } => {}
         }
         self.finish(now_ms, &mut out);
         out
