@@ -122,6 +122,9 @@ impl WindowView {
                 }
             }
             Target::Talk(index) => {
+                if !scene.badges.iter().any(|badge| badge.talk == *index) {
+                    return unknown_target(id);
+                }
                 let Some(talk) = map.talks.get(*index) else {
                     return unknown_target(id);
                 };

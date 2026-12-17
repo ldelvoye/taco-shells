@@ -179,7 +179,8 @@ pub fn activity_panel(input: &ActivityInput, cx: &mut Context<WindowView>) -> Di
         let status = status_line(row, input.now_ms, look);
         content = content.children(status);
         if let Some(map) = &input.map {
-            content = content.child(map_section(map, input.map_in_middle, cx));
+            let section = map_section(map, input.map_in_middle, cx);
+            content = content.child(section);
         }
         content = content.child(explanation);
     } else if let Some(row) = input.agent_row {

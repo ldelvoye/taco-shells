@@ -118,6 +118,7 @@ mod tests {
     fn member(name: &str, group: Option<BoxGroup>) -> AgentBox {
         AgentBox {
             terminal: terminal(name),
+            linked: true,
             name: name.to_string(),
             state: taco_protocol::RowState::Idle,
             group,

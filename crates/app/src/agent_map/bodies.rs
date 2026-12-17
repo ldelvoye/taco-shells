@@ -1,4 +1,4 @@
-use taco_protocol::{AgentMap, MapAgent, MapTalk, TerminalId};
+use taco_protocol::{AgentMap, MapAgent, TerminalId};
 
 use super::geometry::ARC_GAP;
 use super::groups::{GROUP_LABEL_GAP, GROUP_LABEL_HEIGHT, GROUP_PADDING};
@@ -7,7 +7,7 @@ use super::layout::{
 };
 use super::scene::{
     AgentBox, BOX_HEIGHT, BodyKey, BoxKey, MIN_ARC_RADIUS, batch_key, batches_of, box_width,
-    extra_reach, is_boxed, members_by_group, talk_ends,
+    drawn_ends, extra_reach, linked_box, members_by_group,
 };
 
 // Clearance added to half a box's width for its body in the layout.
@@ -60,7 +60,7 @@ pub(crate) fn bodies_for(map: &AgentMap, boxes: &[AgentBox]) -> Bodies {
         hubs.push(hub);
     }
     for agent in &map.agents {
-        if is_boxed(boxes, &agent.terminal) {
+        if linked_box(boxes, &agent.terminal).is_some() {
             let ring = ring_of_agent(map, boxes, &agent.terminal);
             add_batches(agent, ring, &mut wanted, &mut springs);
         }
@@ -180,20 +180,6 @@ fn ring_of(agent: &MapAgent, reach: f32, lines: usize) -> f32 {
     let floor = BATCH_SPRING_BASE + BATCH_SPRING_PER_SUBAGENT * largest as f32;
     let crowd = taken / (std::f32::consts::TAU * RING_FILL);
     floor.max(crowd) + reach
-}
-
-// A talk's two ends when both are on the map, which is when it is drawn as a dashed line.
-fn drawn_ends(talk: &MapTalk, boxes: &[AgentBox]) -> Option<(BoxKey, BoxKey)> {
-    if !is_boxed(boxes, &talk.terminal) {
-        return None;
-    }
-    let (own, peer) = talk_ends(talk);
-    if let BoxKey::Agent(other) = &peer
-        && !is_boxed(boxes, other)
-    {
-        return None;
-    }
-    Some((own, peer))
 }
 
 fn dashed_lines_of(map: &AgentMap, boxes: &[AgentBox], terminal: &TerminalId) -> usize {
