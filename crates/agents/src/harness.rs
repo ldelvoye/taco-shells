@@ -184,6 +184,7 @@ pub enum StatusAction {
 /// A per-terminal reader that keeps status records between reports.
 pub trait StatusReader: Send {
     fn read(&mut self, report: &ProgramStatus) -> Option<StatusAction>;
+    fn title_changed(&mut self, title: &str) -> Option<AgentSignal>;
 }
 
 type StatusReaderFactory = fn(&str) -> Option<Box<dyn StatusReader>>;

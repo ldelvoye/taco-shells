@@ -85,6 +85,35 @@ fn a_status_row_rereads_its_title_and_keeps_unseen_completion_out_of_the_save() 
 }
 
 #[test]
+fn a_codex_question_marks_its_row_while_the_turn_keeps_running() {
+    let mut workspace = workspace();
+    let name = "Respond to greeting | code";
+    let asking = "[ ! ] Action Required | Respond to greeting | code";
+    let blinking = "[ . ] Action Required | Respond to greeting | code";
+    let working = "⠋ Respond to greeting | code";
+    let terminal = id("t1");
+    titled(&mut workspace, "t1", asking);
+    assert_eq!(row_state(&workspace, "t1"), None);
+    status(&mut workspace, "codex", ProgramState::Working, "");
+    for title in [blinking, asking] {
+        titled(&mut workspace, "t1", title);
+        let drawn = workspace.drawn();
+        let arrangement = drawn.arrangement.unwrap();
+        assert_eq!(arrangement.rows[0].title, name);
+        assert_eq!(drawn.agent_rows[&terminal].state, RowState::Needs);
+    }
+    titled(&mut workspace, "t1", working);
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Working, None)));
+    titled(&mut workspace, "t1", asking);
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Needs, None)));
+    status(&mut workspace, "codex", ProgramState::Blocked, "approval");
+    titled(&mut workspace, "t1", name);
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Needs, None)));
+    status(&mut workspace, "", ProgramState::Clear, "approval");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Working, None)));
+}
+
+#[test]
 fn a_hook_start_replaces_status_and_the_next_program_gets_a_fresh_reader() {
     let mut workspace = workspace();
     status(&mut workspace, "claude-code", ProgramState::Working, "");

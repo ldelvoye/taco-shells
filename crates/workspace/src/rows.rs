@@ -108,6 +108,18 @@ pub fn at_prompt(rows: &mut AgentRows, terminal: &TerminalId) {
     }
 }
 
+impl TrackedRow {
+    pub fn title_changed(&mut self, title: &str, on_screen: bool, now_ms: u64) {
+        let Owner::Reports(reader) = &mut self.owner else {
+            return;
+        };
+        if let Some(signal) = reader.title_changed(title) {
+            let state = state_after(signal, on_screen);
+            set_state(&mut self.shown, state, now_ms);
+        }
+    }
+}
+
 /// A done row is idle once its terminal comes on screen.
 pub fn apply_on_screen(rows: &mut AgentRows, on_screen: Option<&TerminalId>, now_ms: u64) {
     let Some(terminal) = on_screen else {
