@@ -1,4 +1,6 @@
-use taco_protocol::{AgentSignal, HarnessId, Peer, PrState, SharedTarget, StartSource, Step};
+use taco_protocol::{
+    AgentSignal, HarnessId, Peer, PrState, ProgramStatus, SharedTarget, StartSource, Step,
+};
 
 /// A version as major, minor and patch: (2, 1, 280).
 pub type Version = (u32, u32, u32);
@@ -172,12 +174,27 @@ pub struct LiveSessions {
     pub reader: fn(&str) -> Option<LiveSession>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusAction {
+    Signal(AgentSignal),
+    Idle,
+    Clear,
+}
+
+/// Each terminal needs its own reader because it holds that terminal's status records.
+pub trait StatusReader: Send {
+    fn read(&mut self, report: &ProgramStatus) -> Option<StatusAction>;
+}
+
+type StatusReaderFactory = fn(&str) -> Option<Box<dyn StatusReader>>;
+
 /// What the app knows about one coding agent.
 pub struct Harness {
     pub(crate) id: &'static str,
     pub(crate) name: &'static str,
     pub(crate) session_id_check: fn(&str) -> bool,
     pub(crate) signal_reader: fn(&str, Option<&str>) -> Option<AgentSignal>,
+    pub(crate) status_reader: Option<StatusReaderFactory>,
     pub(crate) title_reader: Option<fn(&str) -> AgentTitle>,
     pub(crate) resume_line: fn(&str) -> Option<String>,
     pub(crate) fork_line: Option<fn(&str, &str) -> Option<String>>,
@@ -191,6 +208,11 @@ pub struct Harness {
 }
 
 impl Harness {
+    pub fn status_reader(&self, app: &str) -> Option<Box<dyn StatusReader>> {
+        let reader = self.status_reader?;
+        reader(app)
+    }
+
     /// The agent's name on the wire and in the save file: "claude".
     pub fn id(&self) -> HarnessId {
         HarnessId(self.id.to_string())
