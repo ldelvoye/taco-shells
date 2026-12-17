@@ -1,8 +1,24 @@
 use std::collections::BTreeMap;
 
+use taco_agents::StatusReader;
 use taco_protocol::{AgentRow, AgentSignal, HarnessId, RowState, TerminalId};
 
-pub type AgentRows = BTreeMap<TerminalId, AgentRow>;
+mod status;
+
+pub(crate) use status::{StatusChange, apply_status};
+
+pub(crate) struct TrackedRow {
+    pub shown: AgentRow,
+    owner: Owner,
+}
+
+enum Owner {
+    Hooks,
+    Released,
+    Reports(Box<dyn StatusReader>),
+}
+
+pub type AgentRows = BTreeMap<TerminalId, TrackedRow>;
 
 /// One hook signal from the agent in a terminal, and whether that terminal is the one on screen.
 pub struct Signalled<'a> {
@@ -36,39 +52,59 @@ fn set_state(row: &mut AgentRow, state: RowState, now_ms: u64) {
 
 /// Applies a signal. Only the terminal's current session moves its row; a start of another session replaces it.
 pub fn apply_signal(rows: &mut AgentRows, signalled: Signalled) {
-    let current = rows.get(signalled.terminal);
-    let is_current = current.is_some_and(|row| {
-        row.harness == *signalled.harness && row.session_id == signalled.session_id
+    let current = rows.get_mut(signalled.terminal);
+    let matching = current.filter(|row| {
+        row.shown.harness == *signalled.harness
+            && row.shown.session_id.as_deref() == Some(signalled.session_id)
     });
 
     match signalled.signal {
         AgentSignal::Start | AgentSignal::Resume => {
-            if is_current {
+            if let Some(row) = matching {
+                row.owner = Owner::Hooks;
                 return;
             }
-            let row = AgentRow {
+            let shown = AgentRow {
                 harness: signalled.harness.clone(),
-                session_id: signalled.session_id.to_string(),
+                session_id: Some(signalled.session_id.to_string()),
                 state: RowState::Idle,
                 state_since_ms: signalled.now_ms,
                 has_conversation: signalled.signal == AgentSignal::Resume,
                 question: None,
             };
+            let row = TrackedRow {
+                shown,
+                owner: Owner::Hooks,
+            };
             rows.insert(signalled.terminal.clone(), row);
         }
-        _ if !is_current => {}
+        _ if matching.is_none() => {}
         AgentSignal::End => {
             rows.remove(signalled.terminal);
         }
         signal => {
-            let Some(row) = rows.get_mut(signalled.terminal) else {
+            let Some(row) = matching else {
                 return;
             };
+            row.owner = Owner::Hooks;
             let state = state_after(signal, signalled.on_screen);
-            set_state(row, state, signalled.now_ms);
+            set_state(&mut row.shown, state, signalled.now_ms);
             // every signal left comes from a turn, and a turn begins with a prompt
-            row.has_conversation = true;
+            row.shown.has_conversation = true;
         }
+    }
+}
+
+// A suspended agent can reclaim its row with its next hook after fg.
+pub fn at_prompt(rows: &mut AgentRows, terminal: &TerminalId) {
+    let Some(row) = rows.get_mut(terminal) else {
+        return;
+    };
+    match row.owner {
+        Owner::Reports(_) => {
+            rows.remove(terminal);
+        }
+        Owner::Hooks | Owner::Released => row.owner = Owner::Released,
     }
 }
 
@@ -80,8 +116,8 @@ pub fn apply_on_screen(rows: &mut AgentRows, on_screen: Option<&TerminalId>, now
     let Some(row) = rows.get_mut(terminal) else {
         return;
     };
-    if row.state == RowState::Done {
-        set_state(row, RowState::Idle, now_ms);
+    if row.shown.state == RowState::Done {
+        set_state(&mut row.shown, RowState::Idle, now_ms);
     }
 }
 
@@ -90,8 +126,8 @@ pub fn apply_idle_title(rows: &mut AgentRows, terminal: &TerminalId, now_ms: u64
     let Some(row) = rows.get_mut(terminal) else {
         return;
     };
-    if row.state == RowState::Working || row.state == RowState::Needs {
-        set_state(row, RowState::Idle, now_ms);
+    if matches!(row.shown.state, RowState::Working | RowState::Needs) {
+        set_state(&mut row.shown, RowState::Idle, now_ms);
     }
 }
 
@@ -105,8 +141,8 @@ pub fn apply_question(
     let Some(row) = rows.get_mut(terminal) else {
         return;
     };
-    if row.session_id == session_id {
-        row.question = Some(question);
+    if row.shown.session_id.as_deref() == Some(session_id) {
+        row.shown.question = Some(question);
     }
 }
 
@@ -141,7 +177,8 @@ mod tests {
 
     fn state(rows: &AgentRows, name: &str) -> Option<(RowState, u64, bool)> {
         let row = rows.get(&terminal(name))?;
-        Some((row.state, row.state_since_ms, row.has_conversation))
+        let shown = &row.shown;
+        Some((shown.state, shown.state_since_ms, shown.has_conversation))
     }
 
     #[test]
@@ -198,6 +235,6 @@ mod tests {
 
     fn rows_question(rows: &AgentRows) -> Option<String> {
         let row = rows.get(&terminal("a"))?;
-        row.question.clone()
+        row.shown.question.clone()
     }
 }

@@ -16,7 +16,7 @@ use crate::agent_map::{AgentMaps, Change, read_map};
 use crate::history::SessionKey;
 use crate::older_build::{NewerFiles, older_build_card};
 use crate::outbound::Outbound;
-use crate::rows::{AgentRows, apply_idle_title, apply_on_screen};
+use crate::rows::{AgentRows, StatusChange, apply_idle_title, apply_on_screen, apply_status};
 use crate::save::{SaveScheduler, read_saved};
 use crate::sessions::AgentSessions;
 use crate::start::ShellStart;
@@ -229,7 +229,7 @@ impl Workspace {
     /// Everything the window draws, as it is now.
     pub fn drawn(&self) -> DrawnState {
         let rows = self.rows.iter().map(|(terminal, row)| {
-            let mut shown = row.clone();
+            let mut shown = row.shown.clone();
             if shown.state != RowState::Needs {
                 shown.question = None;
             }
@@ -290,9 +290,18 @@ impl Workspace {
             RuntimeReport::Exited { id, .. } => self.terminal_exited(&id, &mut out),
             RuntimeReport::Titled { id, title } => self.titled(&id, title, now_ms),
             RuntimeReport::PromptChanged { id, at_prompt } => self.prompt_changed(&id, at_prompt),
-            RuntimeReport::Submitted { .. }
-            | RuntimeReport::ProgramStatus { .. }
-            | RuntimeReport::Answer { .. } => {}
+            RuntimeReport::ProgramStatus { id, status } => {
+                if !self.holds(&id) {
+                    return out;
+                }
+                let on_screen = selected_terminal(self.arrangement.as_ref()) == Some(&id);
+                match apply_status(&mut self.rows, &id, &status, on_screen, now_ms) {
+                    StatusChange::Started => self.read_title(&id, now_ms),
+                    StatusChange::Updated => {}
+                    StatusChange::Unchanged => return out,
+                }
+            }
+            RuntimeReport::Submitted { .. } | RuntimeReport::Answer { .. } => {}
         }
         self.finish(now_ms, &mut out);
         out
@@ -303,6 +312,7 @@ impl Workspace {
             return;
         }
         if at_prompt {
+            crate::rows::at_prompt(&mut self.rows, terminal);
             self.busy.remove(terminal);
             self.sessions.forget_unheard(terminal);
         } else {
@@ -456,7 +466,7 @@ impl Workspace {
             return;
         };
         let agent = match self.rows.get(terminal) {
-            Some(row) => harness_of(&row.harness.0),
+            Some(row) => harness_of(&row.shown.harness.0),
             None => None,
         };
         let Some(harness) = agent else {

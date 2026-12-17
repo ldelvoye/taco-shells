@@ -1,6 +1,6 @@
 use taco_protocol::{
-    AgentSignal, ConfigFile, DrawnState, HookCall, RowState, RuntimeCommand, RuntimeReport,
-    TabGroupId, WorkspaceRequest,
+    AgentSignal, ConfigFile, DrawnState, HookCall, ProgramState, ProgramStatus, RowState,
+    RuntimeCommand, RuntimeReport, TabGroupId, WorkspaceRequest,
 };
 
 use super::*;
@@ -26,6 +26,122 @@ fn row_state(workspace: &Workspace, terminal: &str) -> Option<(RowState, Option<
     let drawn = workspace.drawn();
     let row = drawn.agent_rows.get(&id(terminal))?;
     Some((row.state, row.question.clone()))
+}
+
+fn status(workspace: &mut Workspace, app: &str, state: ProgramState, record_id: &str) {
+    let status = ProgramStatus {
+        app: app.into(),
+        record_id: record_id.into(),
+        state,
+        kind: None,
+    };
+    let report = RuntimeReport::ProgramStatus {
+        id: id("t1"),
+        status,
+    };
+    workspace.runtime_report(report, 10);
+}
+
+#[test]
+fn a_status_row_rereads_its_title_and_keeps_unseen_completion_out_of_the_save() {
+    let disk = Disk::default();
+    let (mut workspace, _) = launched(&disk);
+    let open = WorkspaceRequest::OpenTerminal { file: None };
+    ask(&mut workspace, open);
+    workspace.flush(0);
+    let before = disk.text().unwrap();
+    titled(&mut workspace, "t1", "⠋ Tacos");
+    status(&mut workspace, "codex", ProgramState::Working, "");
+    let drawn = workspace.drawn();
+    let terminal = id("t1");
+    let agent = &drawn.agent_rows[&terminal];
+    assert_eq!(agent.harness.0, "codex");
+    assert_eq!(agent.session_id, None);
+    assert!(!agent.has_conversation);
+    let arrangement = drawn.arrangement.unwrap();
+    assert_eq!(arrangement.rows[0].title, "Tacos");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Working, None)));
+    status(&mut workspace, "codex", ProgramState::Done, "");
+    status(&mut workspace, "codex", ProgramState::Idle, "");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Done, None)));
+    workspace.flush(11);
+    assert_eq!(disk.text().as_deref(), Some(before.as_str()));
+
+    let focus = WorkspaceRequest::FocusReported {
+        terminal: id("t1"),
+        count: 1,
+    };
+    ask(&mut workspace, focus);
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Idle, None)));
+    status(&mut workspace, "codex", ProgramState::Blocked, "");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Needs, None)));
+    status(&mut workspace, "codex", ProgramState::Idle, "");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Idle, None)));
+    status(&mut workspace, "", ProgramState::Clear, "");
+    assert_eq!(row_state(&workspace, "t1"), None);
+}
+
+#[test]
+fn a_hook_start_replaces_status_and_the_next_program_gets_a_fresh_reader() {
+    let mut workspace = workspace();
+    status(&mut workspace, "claude-code", ProgramState::Working, "");
+    assert_eq!(row_state(&workspace, "t1"), None);
+    status(
+        &mut workspace,
+        "codex",
+        ProgramState::Blocked,
+        "startup/trust",
+    );
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Needs, None)));
+    agent_starts(&mut workspace, "t1");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Idle, None)));
+    agent_signals(&mut workspace, "t1", AgentSignal::Working, 11);
+    status(&mut workspace, "claude-code", ProgramState::Idle, "");
+    status(&mut workspace, "codex", ProgramState::Blocked, "");
+    status(&mut workspace, "", ProgramState::Clear, "");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Working, None)));
+    titled(&mut workspace, "t1", "✳ Tacos");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Idle, None)));
+    let end = HookCall::AgentEnd {
+        harness: claude(),
+        session_id: SESSION.into(),
+    };
+    hook(&mut workspace, "t1", end, 12);
+    status(&mut workspace, "codex", ProgramState::Working, "");
+    agent_signals(&mut workspace, "t1", AgentSignal::Needs, 13);
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Working, None)));
+    let prompt = RuntimeReport::PromptChanged {
+        id: id("t1"),
+        at_prompt: true,
+    };
+    workspace.runtime_report(prompt.clone(), 14);
+    assert_eq!(row_state(&workspace, "t1"), None);
+
+    let running = RuntimeReport::PromptChanged {
+        id: id("t1"),
+        at_prompt: false,
+    };
+    workspace.runtime_report(running.clone(), 15);
+    agent_starts(&mut workspace, "t1");
+    agent_signals(&mut workspace, "t1", AgentSignal::Working, 16);
+    workspace.runtime_report(prompt.clone(), 17);
+    status(&mut workspace, "", ProgramState::Clear, "");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Working, None)));
+    workspace.runtime_report(running.clone(), 18);
+    agent_signals(&mut workspace, "t1", AgentSignal::Needs, 19);
+    status(&mut workspace, "codex", ProgramState::Working, "");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Needs, None)));
+
+    agent_signals(&mut workspace, "t1", AgentSignal::Working, 20);
+    workspace.runtime_report(prompt, 21);
+    workspace.runtime_report(running, 22);
+    status(&mut workspace, "codex", ProgramState::Blocked, "");
+    let drawn = workspace.drawn();
+    let terminal = id("t1");
+    let row = &drawn.agent_rows[&terminal];
+    assert_eq!(row.harness.0, "codex");
+    assert_eq!(row.state, RowState::Needs);
+    assert_eq!(row.session_id, None);
 }
 
 #[test]

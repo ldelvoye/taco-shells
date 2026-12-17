@@ -71,7 +71,7 @@ mod tests {
         let rows = states.iter().map(|(name, state)| {
             let row = AgentRow {
                 harness: HarnessId("claude".to_string()),
-                session_id: name.to_string(),
+                session_id: Some(name.to_string()),
                 state: *state,
                 state_since_ms: 0,
                 has_conversation: true,
