@@ -237,7 +237,8 @@ Work lands through a pull request against `main`, rebase-merged so each commit k
 ## Rules for agents
 
 - **Every launch of the app by an agent is hidden** (`TACO_SHELLS_BACKGROUND_WINDOW=1`). Nothing goes on Lucas's screen; anything about how the window looks goes to a person, or to the images above.
-- **Never install over, or write into, the apps and folders in daily use**: `/Applications/Taco Shells.app`, `/Applications/Taco Shells Dev.app`, `~/.taco-shells`, `~/.taco-shells-dev`, `~/.claude`. `cargo xtask install`, the rehearsal's click-through, `promote` and `try-stable` are Lucas's.
+- **Never install over, or write into, the app and folders in daily use**: `/Applications/Taco Shells.app`, `~/.taco-shells`, `~/.taco-shells-dev`, `~/.claude`. The rehearsal's click-through, `promote` and `try-stable` are Lucas's.
+- **Install Taco Shells Dev when there is something for Lucas to try**: run `cargo xtask install`, then say which branch and commit it is and what to try. It works while the app is open, and Lucas reopens the app to get the new build. Never quit it yourself, because its terminals may be in use.
 - **Kill only processes you started, by pid.** Never `pkill -f` or `killall`: several sessions share this Mac.
 - **No speed claims from `cargo xtask measure`.** It ends a delay when the change reaches the view's state, not a shown frame.
 
