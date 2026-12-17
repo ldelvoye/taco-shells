@@ -1,11 +1,12 @@
 //! The window's activity log and shared things: what it watches, folds and opens.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{AppContext, Context, FocusHandle};
 use taco_protocol::{
-    ActivityRequest, AgentMap, DrawnState, HarnessId, SharedTarget, SharedThing, TerminalId,
+    ActivityRequest, AgentMap, AgentRow, DrawnState, HarnessId, SharedTarget, SharedThing,
+    TerminalId,
 };
 use taco_rules::selected_terminal;
 use taco_services::AgentMenuAction;
@@ -31,14 +32,23 @@ pub(super) struct ActivityState {
     pub(super) opened_focus: FocusHandle,
 }
 
+pub(super) fn can_watch(terminal: &TerminalId, rows: &BTreeMap<TerminalId, AgentRow>) -> bool {
+    let row = rows.get(terminal);
+    row.is_none_or(|row| row.session_id.is_some())
+}
+
 impl WindowView {
-    /// Watches the selected terminal's log while Agent Activity is open, and nothing while it is closed.
+    /// A status-only agent must not inherit the previous session's log.
     pub(super) fn watch_activity(&mut self, drawn: &DrawnState) {
         let mut wanted = None;
         let activity = drawn.panels.place(taco_protocol::Panel::AgentActivity);
         if activity.open {
             let selected = selected_terminal(drawn.arrangement.as_ref());
-            wanted = selected.cloned();
+            if let Some(terminal) = selected
+                && can_watch(terminal, &drawn.agent_rows)
+            {
+                wanted = Some(terminal.clone());
+            }
         }
         if wanted == self.activity.log.terminal {
             return;
@@ -172,7 +182,7 @@ impl WindowView {
             return;
         };
         let selected = selected_terminal(drawn.arrangement.as_ref());
-        if selected != Some(&opened.terminal) {
+        if selected != Some(&opened.terminal) || !can_watch(&opened.terminal, &drawn.agent_rows) {
             self.activity.opened = None;
             self.picture.reset();
             self.keyboard.terminal_wants_keyboard = true;
@@ -198,5 +208,30 @@ fn toggle(shown: &mut HashSet<u64>, key: u64) {
     let was_shown = shown.remove(&key);
     if !was_shown {
         shown.insert(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taco_protocol::{AgentRow, RowState};
+
+    #[test]
+    fn a_status_only_row_does_not_watch_the_previous_sessions_log() {
+        let terminal = TerminalId("t1".into());
+        let mut row = AgentRow {
+            harness: HarnessId("test".into()),
+            session_id: Some("session".into()),
+            state: RowState::Working,
+            state_since_ms: 0,
+            has_conversation: false,
+            question: None,
+        };
+        let mut rows = BTreeMap::new();
+        rows.insert(terminal.clone(), row.clone());
+        assert!(can_watch(&terminal, &rows));
+        row.session_id = None;
+        rows.insert(terminal.clone(), row);
+        assert!(!can_watch(&terminal, &rows));
     }
 }

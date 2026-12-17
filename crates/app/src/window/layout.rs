@@ -135,11 +135,17 @@ impl WindowView {
                 if let Some(terminal) = terminal {
                     agent_row = drawn.agent_rows.get(terminal);
                 }
+                let label = agent_row.and_then(|row| drawn.agents.get(&row.harness));
+                let agent_name = match label {
+                    Some(agent) => agent.name.as_str(),
+                    None => "This agent",
+                };
                 let map = self.map_input(MapPlace::Pinned, terminal, cx.reduce_motion());
                 let narrowed = self.narrowed_subagent();
                 let input = ActivityInput {
                     terminal,
                     agent_row,
+                    agent_name,
                     notices: &self.shown.setups.notices,
                     log: &self.activity.log,
                     folds_open: &self.activity.folds_open,

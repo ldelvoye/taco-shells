@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::Context;
 use taco_protocol::{
-    AgentMap, DrawnState, LookPlace, MapSubagent, Row, RowState, TabGroup, TerminalId,
+    AgentMap, DrawnState, LookPlace, MapPeer, MapSubagent, Row, RowState, TabGroup, TerminalId,
 };
 use taco_rules::selected_terminal;
 
@@ -74,6 +75,8 @@ struct PlaceState {
 /// The map's layout, this frame's scene, its cameras, and what the user has done to it.
 pub(super) struct MapState {
     layout: Layout<BodyKey>,
+    source: Rc<AgentMap>,
+    status_only: BTreeSet<TerminalId>,
     /// Whether the workspace has sent its first map.
     map_received: bool,
     /// Whether the first map has been placed at rest in one go; every later change settles live, a few steps a frame.
@@ -180,11 +183,38 @@ impl PlaceState {
     }
 }
 
+fn visible_map(source: &Rc<AgentMap>, hidden: &BTreeSet<TerminalId>) -> Rc<AgentMap> {
+    if hidden.is_empty() {
+        return source.clone();
+    }
+    let mut map = AgentMap::default();
+    for agent in &source.agents {
+        if !hidden.contains(&agent.terminal) {
+            map.agents.push(agent.clone());
+        }
+    }
+    for talk in &source.talks {
+        if hidden.contains(&talk.terminal) {
+            continue;
+        }
+        if let MapPeer::Terminal(peer) = &talk.peer
+            && hidden.contains(peer)
+        {
+            continue;
+        }
+        map.talks.push(talk.clone());
+    }
+    map.ticks = source.ticks.clone();
+    Rc::new(map)
+}
+
 impl MapState {
     /// A map with nothing laid out and no camera yet.
     pub(super) fn new() -> Self {
         Self {
             layout: Layout::new(),
+            source: Rc::default(),
+            status_only: BTreeSet::new(),
             map_received: false,
             opened_at_rest: false,
             new_map: false,
@@ -344,9 +374,18 @@ impl WindowView {
         boxes
     }
 
-    /// Keeps a map the workspace sent.
-    pub(super) fn receive_map(&mut self, map: AgentMap) {
-        self.activity.map = Rc::new(map);
+    /// The graph and the rows that can show its records arrive separately.
+    pub(super) fn update_map(&mut self, received: Option<AgentMap>) {
+        let rows = &self.shown.drawn.agent_rows;
+        let unlinked = rows.iter().filter(|(_, row)| row.session_id.is_none());
+        let terminals = unlinked.map(|(terminal, _)| terminal);
+        if let Some(map) = received {
+            self.map.source = Rc::new(map);
+        } else if terminals.clone().eq(self.map.status_only.iter()) {
+            return;
+        }
+        self.map.status_only = terminals.cloned().collect();
+        self.activity.map = visible_map(&self.map.source, &self.map.status_only);
         self.map.note_new_map();
     }
 
@@ -764,6 +803,40 @@ mod tests {
         bodies
             .map(|(key, body)| (key.clone(), body.x, body.y))
             .collect()
+    }
+
+    #[test]
+    fn a_status_only_box_has_no_subagents_or_talks_from_its_previous_session() {
+        use taco_protocol::MapTalk;
+
+        let mut received = map_with(2);
+        for (from, to) in [("t1", "t2"), ("t2", "t1"), ("t2", "t3")] {
+            let peer = terminal(to);
+            received.talks.push(MapTalk {
+                terminal: terminal(from),
+                peer: MapPeer::Terminal(peer),
+                messages: Vec::new(),
+            });
+        }
+        let stored = Rc::new(received);
+        let hidden = [terminal("t1")].into();
+        let visible = visible_map(&stored, &hidden);
+        assert_eq!(visible.talks, stored.talks[2..]);
+        assert!(visible.agents.is_empty());
+        let boxes = vec![AgentBox {
+            terminal: terminal("t1"),
+            name: "Review".into(),
+            state: RowState::Needs,
+            group: None,
+        }];
+        let mut state = MapState::new();
+        state.catch_up(&visible, boxes);
+        assert_eq!(state.scene.boxes.len(), 1);
+        assert_eq!(state.scene.boxes[0].state, Some(RowState::Needs));
+        assert!(state.scene.dots.is_empty());
+        assert!(state.scene.lines.is_empty());
+        assert_eq!(stored.agents[0].subagents.len(), 2);
+        assert_eq!(stored.talks.len(), 3);
     }
 
     #[test]
