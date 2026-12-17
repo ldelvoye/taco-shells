@@ -7,6 +7,7 @@ use crate::{AgentTitle, Harness, StatusAction, StatusReader};
 const APP: &str = "codex";
 const MAX_CHILDREN: usize = 64;
 const SPINNER: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const ACTION_PREFIXES: [&str; 2] = ["[ ! ] Action Required", "[ . ] Action Required"];
 
 pub static CODEX: Harness = Harness {
     id: APP,
@@ -29,6 +30,7 @@ pub static CODEX: Harness = Harness {
 struct Reader {
     root: Option<StatusAction>,
     children: VecDeque<ProgramStatus>,
+    action_required: bool,
 }
 
 fn status_reader(app: &str) -> Option<Box<dyn StatusReader>> {
@@ -38,12 +40,17 @@ fn status_reader(app: &str) -> Option<Box<dyn StatusReader>> {
     let reader = Reader {
         root: None,
         children: VecDeque::new(),
+        action_required: false,
     };
     let reader = Box::new(reader);
     Some(reader)
 }
 
 impl Reader {
+    fn working(&self) -> bool {
+        self.root == Some(StatusAction::Signal(AgentSignal::Working))
+    }
+
     fn belongs_to_codex(&self, child: &ProgramStatus) -> bool {
         if !child.app.is_empty() {
             return child.app == APP;
@@ -83,6 +90,22 @@ impl Reader {
 }
 
 impl StatusReader for Reader {
+    // Codex asks async questions in the title while its status still says Working.
+    fn title_changed(&mut self, title: &str) -> Option<AgentSignal> {
+        let required = action_title(title).is_some();
+        if self.action_required == required {
+            return None;
+        }
+        self.action_required = required;
+        if !self.working() || self.blocked() {
+            return None;
+        }
+        if required {
+            return Some(AgentSignal::Needs);
+        }
+        Some(AgentSignal::Working)
+    }
+
     fn read(&mut self, report: &ProgramStatus) -> Option<StatusAction> {
         let is_child = !report.record_id.is_empty();
         let was_blocked = is_child && self.blocked();
@@ -101,6 +124,7 @@ impl StatusReader for Reader {
                 ProgramState::Clear => {
                     self.children.clear();
                     self.root = None;
+                    self.action_required = false;
                     return Some(StatusAction::Clear);
                 }
             };
@@ -108,8 +132,7 @@ impl StatusReader for Reader {
         } else {
             self.update_child(report);
         }
-        // A child waiting for input takes precedence over the latest root state.
-        if self.blocked() {
+        if self.blocked() || (self.action_required && self.working()) {
             return Some(StatusAction::Signal(AgentSignal::Needs));
         }
         if is_child && !was_blocked {
@@ -122,11 +145,25 @@ impl StatusReader for Reader {
     }
 }
 
+fn action_title(title: &str) -> Option<&str> {
+    for prefix in ACTION_PREFIXES {
+        if title == prefix {
+            return Some(CODEX.name());
+        }
+        if let Some(rest) = title.strip_prefix(prefix) {
+            return rest.strip_prefix(" | ");
+        }
+    }
+    None
+}
+
 fn title_of(title: &str) -> AgentTitle {
     let mut chars = title.chars();
     let first = chars.next();
     let mut name = title;
-    if first.is_some_and(|glyph| SPINNER.contains(glyph))
+    if let Some(rest) = action_title(title) {
+        name = rest;
+    } else if first.is_some_and(|glyph| SPINNER.contains(glyph))
         && let Some(rest) = chars.as_str().strip_prefix(' ')
     {
         name = rest;
@@ -243,11 +280,19 @@ mod tests {
     }
 
     #[test]
-    fn only_a_known_spinner_and_space_are_removed_and_never_signal_idle() {
+    fn title_cleanup_keeps_the_thread_and_project_and_never_signals_idle() {
         let codex = harness_of("codex").unwrap();
         for (title, name) in [
             ("⠋ project", "project"),
             ("⠏ task | project", "task | project"),
+            ("[ ! ] Action Required | task | project", "task | project"),
+            ("[ . ] Action Required | task | project", "task | project"),
+            ("[ ! ] Action Required", "Codex"),
+            (
+                "[ ! ] Action Required reading",
+                "[ ! ] Action Required reading",
+            ),
+            ("Action Required | project", "Action Required | project"),
             ("⠋project", "⠋project"),
             ("✳ project", "✳ project"),
             ("project", "project"),

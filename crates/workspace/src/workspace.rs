@@ -466,8 +466,13 @@ impl Workspace {
         let Some(raw) = self.raw_titles.get(terminal).cloned() else {
             return;
         };
-        let agent = match self.rows.get(terminal) {
-            Some(row) => harness_of(&row.shown.harness.0),
+        let agent = match self.rows.get_mut(terminal) {
+            Some(row) => {
+                let arrangement = self.arrangement.as_ref();
+                let on_screen = selected_terminal(arrangement) == Some(terminal);
+                row.title_changed(&raw, on_screen, now_ms);
+                harness_of(&row.shown.harness.0)
+            }
             None => None,
         };
         let Some(harness) = agent else {
