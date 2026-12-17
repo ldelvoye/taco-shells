@@ -78,6 +78,7 @@ fn start(
 fn apply(row: &mut AgentRow, action: StatusAction, on_screen: bool, now_ms: u64) {
     let state = match action {
         StatusAction::Signal(signal) => state_after(signal, on_screen),
+        // A completion stays unread until the terminal is shown or work restarts.
         StatusAction::Idle if row.state == RowState::Done => return,
         StatusAction::Idle => RowState::Idle,
         StatusAction::Clear => return,

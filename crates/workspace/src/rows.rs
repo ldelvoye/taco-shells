@@ -14,6 +14,7 @@ pub(crate) struct TrackedRow {
 
 enum Owner {
     Hooks,
+    // The prompt returned. A matching hook can reclaim the row until another agent takes it.
     Released,
     Reports(Box<dyn StatusReader>),
 }
@@ -95,7 +96,6 @@ pub fn apply_signal(rows: &mut AgentRows, signalled: Signalled) {
     }
 }
 
-// A suspended agent can reclaim its row with its next hook after fg.
 pub fn at_prompt(rows: &mut AgentRows, terminal: &TerminalId) {
     let Some(row) = rows.get_mut(terminal) else {
         return;
@@ -176,7 +176,8 @@ mod tests {
     }
 
     fn state(rows: &AgentRows, name: &str) -> Option<(RowState, u64, bool)> {
-        let row = rows.get(&terminal(name))?;
+        let id = terminal(name);
+        let row = rows.get(&id)?;
         let shown = &row.shown;
         Some((shown.state, shown.state_since_ms, shown.has_conversation))
     }

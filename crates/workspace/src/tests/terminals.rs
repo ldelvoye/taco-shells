@@ -73,6 +73,9 @@ fn a_status_row_rereads_its_title_and_keeps_unseen_completion_out_of_the_save() 
     };
     ask(&mut workspace, focus);
     assert_eq!(row_state(&workspace, "t1"), Some((RowState::Idle, None)));
+    status(&mut workspace, "codex", ProgramState::Working, "");
+    status(&mut workspace, "codex", ProgramState::Done, "");
+    assert_eq!(row_state(&workspace, "t1"), Some((RowState::Idle, None)));
     status(&mut workspace, "codex", ProgramState::Blocked, "");
     assert_eq!(row_state(&workspace, "t1"), Some((RowState::Needs, None)));
     status(&mut workspace, "codex", ProgramState::Idle, "");
@@ -142,6 +145,21 @@ fn a_hook_start_replaces_status_and_the_next_program_gets_a_fresh_reader() {
     assert_eq!(row.harness.0, "codex");
     assert_eq!(row.state, RowState::Needs);
     assert_eq!(row.session_id, None);
+
+    status(&mut workspace, "", ProgramState::Clear, "");
+    let stale = HookCall::AgentState {
+        harness: claude(),
+        session_id: OTHER_SESSION.into(),
+        signal: AgentSignal::Working,
+    };
+    hook(&mut workspace, "t1", stale, 23);
+    assert_eq!(row_state(&workspace, "t1"), None);
+    agent_signals(&mut workspace, "t1", AgentSignal::Working, 24);
+    let resumed = workspace.drawn();
+    let row = &resumed.agent_rows[&terminal];
+    assert_eq!(row.session_id.as_deref(), Some(SESSION));
+    assert_eq!(row.state, RowState::Working);
+    assert!(row.has_conversation);
 }
 
 #[test]
