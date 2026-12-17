@@ -1,8 +1,8 @@
 # Taco Shells
 
-A terminal app for Mac, made for running several Claude Code sessions at once.
+A terminal app for Mac, made for running Claude Code and Codex sessions side by side.
 
-Your terminals sit in a list instead of tabs. Each row shows whether its agent is working, waiting for you or done, and a panel beside the terminal keeps a readable record of what each agent did.
+Your terminals sit in a list. See which agents are working, which need you and which have finished. A panel beside the terminal keeps a readable record of each Claude Code session.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/window-dark.png">
@@ -31,18 +31,18 @@ xattr -dr com.apple.quarantine "/Applications/Taco Shells.app"
 
 ### See which agent needs you
 
-Each row running Claude Code carries a small mark: a turning ring while it works, a red dot when it's waiting for you, and a green check when it finished something you haven't looked at yet. When any agent is waiting, the title bar says how many.
+Turn on Agent Activity in Settings to see marks beside Claude Code and Codex terminals. A ring turns while the agent works, a red dot means it's waiting for you, and a green check means a turn ended while you were looking elsewhere. The title bar counts the agents waiting for you.
 
 ### Agent Activity
 
-A panel that follows the terminal you have selected, so you can catch up without scrolling back through it. From top to bottom:
+The panel follows the selected terminal. For Codex, it shows the current status and a box on the agent map. For Claude Code, it also lets you catch up without scrolling back through the terminal.
 
 - **What it's doing now**, in one line the agent writes itself.
 - **The agent map.** Every agent, the subagents it sent out, and the messages agents passed each other. Click an agent to go to its terminal, or a subagent to see only its steps. Full view opens the map in the middle of the window.
 - **Shared.** The files, images, links and pull requests the agent handed you. Click one to open it. A pull request shows whether it was open or merged when last seen.
 - **The log.** What you asked, the notes the agent wrote as it finished each piece of work, and its steps folded under each note.
 
-The app supports Claude Code today. Any other agent runs as it would in any terminal, without the marks or this panel.
+Other agents run as they would in any terminal, without marks or activity logs.
 
 ### Groups
 
@@ -54,13 +54,17 @@ Quit and reopen, and the same terminals return in the same folders and groups. W
 
 You can also right-click a row and choose Fork with Claude to continue a copy of its conversation in a new terminal.
 
-## Setting up Claude Code
+## Setting up Agent Activity
 
-Agent Activity is off until you turn it on. Use the switch in Settings, or the Set up button that appears beside a terminal running Claude Code. Then start Claude Code in a new terminal, since the ones already open don't pick it up. It needs Claude Code 2.1.280 or later.
+Agent Activity starts off. Turn it on in Settings or use the Set up button beside a terminal running Claude Code.
+
+**Codex CLI** needs no plugin or configuration changes. Run `codex` as usual. Taco Shells picks up the next status report, even in an open terminal. This works with Codex CLI 0.178.0. Taco Shells doesn't read Codex session files, keep a Codex activity log or resume Codex when it reopens.
+
+**Claude Code** needs version 2.1.280 or later. After turning on Agent Activity, start Claude Code in a new terminal so it picks up the plugin.
 
 In the app's terminals, and only there, Claude Code then loads a small plugin from the app's own folder. The plugin tells the app what the agent is doing. It also gives the agent a few tools: to write a note, share a file, look at the map, and see what your other sessions in the app are working on.
 
-When an agent stops after real work without leaving a note, the app asks it for one, which takes it a short extra turn. "Ask for a note" in Settings turns that off.
+When Claude Code stops after real work without leaving a note, the app asks it for one, which takes it a short extra turn. "Ask for a note" in Settings turns that off.
 
 ## What it stores, changes and sends
 

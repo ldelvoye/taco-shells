@@ -1,4 +1,4 @@
-//! What every new terminal starts with, from the config, and its sending to the runtime.
+//! Terminal settings sent to the runtime at startup and on config changes.
 
 use taco_agents::HARNESSES;
 use taco_protocol::{CursorShape, RuntimeCommand};
@@ -6,7 +6,7 @@ use taco_settings::{Config, CursorStyle, palette_for};
 
 use crate::runtime_client::RuntimeClient;
 
-/// Queues the four settings for the runtime, which apply to terminals opened from then on.
+/// Queues settings for the runtime, including live changes to program status reporting.
 pub fn send_terminal_settings(runtime: &RuntimeClient, config: &Config) {
     let commands = terminal_settings_of(config);
     for command in commands {
@@ -14,7 +14,6 @@ pub fn send_terminal_settings(runtime: &RuntimeClient, config: &Config) {
     }
 }
 
-/// The scrollback, the colors, the cursor, then whether Agent Activity is on for each harness with a plugin variable, which every new terminal starts with, from the config.
 fn terminal_settings_of(config: &Config) -> Vec<RuntimeCommand> {
     let settings = &config.settings;
     let palette = palette_for(config.appearance);
@@ -31,7 +30,8 @@ fn terminal_settings_of(config: &Config) -> Vec<RuntimeCommand> {
         shape,
         blink: settings.cursor_blink,
     };
-    let mut commands = vec![scrollback, colors, cursor];
+    let status = RuntimeCommand::ProgramStatusEnabled(settings.agent_activity);
+    let mut commands = vec![scrollback, colors, cursor, status];
     for harness in HARNESSES {
         let Some(variable) = harness.plugin_variable() else {
             continue;
@@ -79,12 +79,16 @@ mod tests {
                     shape,
                     blink: false,
                 },
+                RuntimeCommand::ProgramStatusEnabled(true),
                 RuntimeCommand::ListEntry {
                     variable: claude_variable.to_string(),
                     on: true,
                 },
             ];
             assert_eq!(commands, expected, "{style:?}");
+            config.settings.agent_activity = false;
+            let disabled = terminal_settings_of(&config);
+            assert!(disabled.contains(&RuntimeCommand::ProgramStatusEnabled(false)));
         }
     }
 }

@@ -51,14 +51,17 @@ mod tests {
 
     #[test]
     fn a_group_shows_its_most_urgent_row_and_fork_needs_a_conversation_and_an_agent_that_forks() {
+        let mut waiting = row(RowState::Needs, false);
+        waiting.session_id = None;
         let rows = BTreeMap::from([
             (id("a"), row(RowState::Done, true)),
-            (id("b"), row(RowState::Needs, false)),
+            (id("b"), waiting),
             (id("c"), row(RowState::Working, true)),
             (id("d"), row(RowState::Idle, true)),
         ]);
         let (a, b, c, d) = (id("a"), id("b"), id("c"), id("d"));
 
+        assert_eq!(waiting_count(&rows), 1);
         assert_eq!(summary_state(&rows, &[&a, &b, &c]), Some(RowState::Needs));
         assert_eq!(summary_state(&rows, &[&a, &c]), Some(RowState::Working));
         assert_eq!(summary_state(&rows, &[&d, &id("shell")]), None);

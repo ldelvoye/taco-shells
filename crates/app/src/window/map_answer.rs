@@ -142,7 +142,9 @@ impl WindowView {
         };
         let drawn = self.drawn();
         let selected = selected_terminal(drawn.arrangement.as_ref());
-        if selected != Some(terminal) {
+        if selected != Some(terminal)
+            || !super::activity_state::can_watch(terminal, &drawn.agent_rows)
+        {
             return None;
         }
         self.activity.log.board.now.as_deref()

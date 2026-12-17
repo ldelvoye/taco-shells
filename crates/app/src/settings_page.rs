@@ -285,7 +285,7 @@ fn agents_group(input: &SettingsInput, cx: &mut Context<WindowView>) -> Div {
     );
     let plugin_name = CURRENT.agent_app_name;
     let description = format!(
-        "Agents in this app's terminals can write to the Agent Activity panel. Claude Code lists it in /plugin as the plugin {plugin_name}, inline."
+        "Show agent status in this app's terminals. Claude Code also loads the {plugin_name} plugin for activity logs and shared files."
     );
     let hint = Some(description.as_str());
     let activity_shown = SettingChange::AgentActivity(settings.agent_activity);

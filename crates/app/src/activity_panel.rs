@@ -99,6 +99,7 @@ const MINUTES_PER_HOUR: u64 = 60;
 pub struct ActivityInput<'a> {
     pub terminal: Option<&'a TerminalId>,
     pub agent_row: Option<&'a AgentRow>,
+    pub agent_name: &'a str,
     pub notices: &'a [AgentSetupNotice],
     pub log: &'a ActivityLog,
     /// The stretch numbers whose steps are shown.
@@ -169,7 +170,19 @@ pub fn activity_panel(input: &ActivityInput, cx: &mut Context<WindowView>) -> Di
         .flex_col()
         .gap(px(PANEL_PADDING))
         .p(px(PANEL_PADDING));
-    if let Some(row) = input.agent_row {
+    if let Some(row) = input.agent_row
+        && row.session_id.is_none()
+    {
+        let name = input.agent_name;
+        let text = format!("{name} shows its status here, but not a log yet.");
+        let explanation = div().text_color(look.secondary_text).child(text);
+        let status = status_line(row, input.now_ms, look);
+        content = content.children(status);
+        if let Some(map) = &input.map {
+            content = content.child(map_section(map, input.map_in_middle, cx));
+        }
+        content = content.child(explanation);
+    } else if let Some(row) = input.agent_row {
         let setup = no_agent_for(input);
         if shows_beside_agent(&setup) {
             content = content.child(setup_card(&setup, look, cx));
@@ -270,6 +283,7 @@ fn now_text(row: &AgentRow, now_ms: u64) -> Option<String> {
         RowState::Working => Some("Working".to_string()),
         RowState::Needs => Some("Waiting for your answer".to_string()),
         RowState::Done => Some(finished_text(row.state_since_ms, now_ms)),
+        RowState::Idle if row.session_id.is_none() => Some("Idle".to_string()),
         RowState::Idle => None,
     }
 }
@@ -326,20 +340,25 @@ fn aligned_button(id: ElementId, label: &str, look: &Look) -> Stateful<Div> {
     button.ml(px(-QUIET_PADDING))
 }
 
+fn status_line(row: &AgentRow, now_ms: u64, look: &Look) -> Option<Div> {
+    let text = now_text(row, now_ms)?;
+    let mark = state_mark(Some(row.state), look);
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(mark)
+        .child(text);
+    Some(header)
+}
+
 fn log_section(input: &ActivityInput, row: &AgentRow, cx: &mut Context<WindowView>) -> Div {
     let look = input.look;
     let mut section = div().flex().flex_col();
     let mut top = Vec::new();
     if let Some(now) = &input.log.board.now {
         top.push(now_card(now, row, input));
-    } else if let Some(text) = now_text(row, input.now_ms) {
-        let mark = state_mark(Some(row.state), look);
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(mark)
-            .child(text);
+    } else if let Some(header) = status_line(row, input.now_ms, look) {
         top.push(header);
     }
     if let Some(map) = &input.map {

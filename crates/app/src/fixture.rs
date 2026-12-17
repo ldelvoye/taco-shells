@@ -9,7 +9,8 @@ use taco_agents::{HarnessSetup, activity_tool_prefix, reduced_payload};
 use taco_host::WindowOutput;
 use taco_protocol::{
     AgentMap, AgentSignal, Dragged, DrawnState, DropPlace, HarnessId, HookCall, HookEvent, Panel,
-    Peer, RequestReply, RowState, RuntimeReport, TabGroupId, TerminalId, WorkspaceRequest,
+    Peer, ProgramState, ProgramStatus, ProgramStatusKind, RequestReply, RowState, RuntimeReport,
+    TabGroupId, TerminalId, WorkspaceRequest,
 };
 use taco_services::{
     AgentMenuAction, AgentSetupNotice, AgentSetupNoticeKind, AgentSetupView, changed_file_text,
@@ -304,6 +305,7 @@ pub enum Fixture {
     PullRequests,
     /// The quiet one with subagents on two agents, a talk between them and a message from an outside agent.
     AgentMap,
+    Codex,
 }
 
 struct FixtureRow {
@@ -369,6 +371,7 @@ impl Fixture {
             "setupplugindirsnarrow" => Some(Self::SetupPluginDirsNarrow),
             "pullrequests" => Some(Self::PullRequests),
             "agentmap" => Some(Self::AgentMap),
+            "codex" => Some(Self::Codex),
             _ => None,
         }
     }
@@ -424,6 +427,15 @@ impl Fixture {
             | Self::Paged
             | Self::PullRequests
             | Self::AgentMap => quiet(drawn),
+            Self::Codex => {
+                let mut shown = quiet(drawn);
+                shown.settings.agent_activity = true;
+                shown.placeholder_screen = vec![
+                    "~/code/getsentry % codex".into(),
+                    "Which billing tests should I run?".into(),
+                ];
+                shown
+            }
             Self::SetupOff => setup_on_shell(drawn, offer_kind()),
             Self::SetupTooOld => setup_on_shell(drawn, too_old_kind()),
             Self::SetupDone => done_beside_agent(drawn, None),
@@ -467,8 +479,27 @@ impl Fixture {
         short_log(inputs, &needs, &NEEDS_LOG);
         let done = agent_log(DONE_ROW);
         short_log(inputs, &done, &DONE_LOG);
-        if self == Self::AgentMap {
+        if matches!(self, Self::AgentMap | Self::Codex) {
             map_story(inputs, &working, &needs, &done);
+        }
+        if self == Self::Codex {
+            let id = working.terminal;
+            let end = HookCall::AgentEnd {
+                harness: claude(),
+                session_id: working.session_id,
+            };
+            inputs.hook(&id, end);
+            inputs.report(RuntimeReport::Titled {
+                id: id.clone(),
+                title: "⠋ Billing tests".into(),
+            });
+            let status = ProgramStatus {
+                app: "codex".into(),
+                record_id: String::new(),
+                state: ProgramState::Blocked,
+                kind: Some(ProgramStatusKind::Question),
+            };
+            inputs.report(RuntimeReport::ProgramStatus { id, status });
         }
     }
 }
