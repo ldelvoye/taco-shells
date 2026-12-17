@@ -181,7 +181,7 @@ pub enum StatusAction {
     Clear,
 }
 
-/// Each terminal needs its own reader because it holds that terminal's status records.
+/// A per-terminal reader that keeps status records between reports.
 pub trait StatusReader: Send {
     fn read(&mut self, report: &ProgramStatus) -> Option<StatusAction>;
 }

@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::VecDeque;
 
 use taco_protocol::{AgentSignal, ProgramState, ProgramStatus};
 
 use crate::{AgentTitle, Harness, StatusAction, StatusReader};
 
 const APP: &str = "codex";
-const MAX_BLOCKERS: usize = 64;
+const MAX_CHILDREN: usize = 64;
 const SPINNER: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 
 pub static CODEX: Harness = Harness {
@@ -27,8 +27,8 @@ pub static CODEX: Harness = Harness {
 };
 
 struct Reader {
-    root: StatusAction,
-    blockers: HashSet<String>,
+    root: Option<StatusAction>,
+    children: VecDeque<ProgramStatus>,
 }
 
 fn status_reader(app: &str) -> Option<Box<dyn StatusReader>> {
@@ -36,56 +36,89 @@ fn status_reader(app: &str) -> Option<Box<dyn StatusReader>> {
         return None;
     }
     let reader = Reader {
-        root: StatusAction::Idle,
-        blockers: HashSet::new(),
+        root: None,
+        children: VecDeque::new(),
     };
     let reader = Box::new(reader);
     Some(reader)
 }
 
+impl Reader {
+    fn belongs_to_codex(&self, child: &ProgramStatus) -> bool {
+        if !child.app.is_empty() {
+            return child.app == APP;
+        }
+        let mut path = child.record_id.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            let mut records = self.children.iter();
+            let named = records.find(|item| item.record_id == parent && !item.app.is_empty());
+            if let Some(record) = named {
+                return record.app == APP;
+            }
+            path = parent;
+        }
+        self.root.is_some()
+    }
+
+    fn blocked(&self) -> bool {
+        self.children
+            .iter()
+            .any(|child| child.state == ProgramState::Blocked && self.belongs_to_codex(child))
+    }
+
+    fn update_child(&mut self, report: &ProgramStatus) {
+        let id = &report.record_id;
+        if report.state == ProgramState::Clear {
+            let prefix = format!("{id}/");
+            self.children
+                .retain(|child| child.record_id != *id && !child.record_id.starts_with(&prefix));
+            return;
+        }
+        self.children.retain(|child| child.record_id != *id);
+        if self.children.len() == MAX_CHILDREN {
+            self.children.pop_front();
+        }
+        self.children.push_back(report.clone());
+    }
+}
+
 impl StatusReader for Reader {
     fn read(&mut self, report: &ProgramStatus) -> Option<StatusAction> {
-        let clear = report.state == ProgramState::Clear;
-        let anonymous_clear = clear && report.app.is_empty();
-        if report.app != APP && !anonymous_clear {
-            return None;
-        }
-        let id = &report.record_id;
-        if clear && id.is_empty() {
-            self.blockers.clear();
-            self.root = StatusAction::Idle;
-            return Some(StatusAction::Clear);
-        }
-        if clear {
-            let before = self.blockers.len();
-            let prefix = format!("{id}/");
-            self.blockers
-                .retain(|key| key != id && !key.starts_with(&prefix));
-            if self.blockers.len() == before {
+        let is_child = !report.record_id.is_empty();
+        let was_blocked = is_child && self.blocked();
+        if report.record_id.is_empty() {
+            let anonymous_clear = report.app.is_empty() && report.state == ProgramState::Clear;
+            if report.app != APP && !anonymous_clear {
                 return None;
             }
-        } else if id.is_empty() {
-            self.root = match report.state {
+            let action = match report.state {
                 ProgramState::Working => StatusAction::Signal(AgentSignal::Working),
                 ProgramState::Blocked => StatusAction::Signal(AgentSignal::Needs),
                 ProgramState::Done | ProgramState::Error => {
                     StatusAction::Signal(AgentSignal::Stopped)
                 }
                 ProgramState::Idle => StatusAction::Idle,
-                ProgramState::Clear => unreachable!(),
+                ProgramState::Clear => {
+                    self.children.clear();
+                    self.root = None;
+                    return Some(StatusAction::Clear);
+                }
             };
-        } else if report.state == ProgramState::Blocked {
-            if self.blockers.len() >= MAX_BLOCKERS {
-                return None;
-            }
-            self.blockers.insert(id.clone());
-        } else if !self.blockers.remove(id) {
+            self.root = Some(action);
+        } else {
+            self.update_child(report);
+        }
+        // A child waiting for input takes precedence over the latest root state.
+        if self.blocked() {
+            return Some(StatusAction::Signal(AgentSignal::Needs));
+        }
+        if is_child && !was_blocked {
             return None;
         }
-        if self.blockers.is_empty() {
-            return Some(self.root);
+        match self.root {
+            Some(action) => Some(action),
+            None => Some(StatusAction::Idle),
         }
-        Some(StatusAction::Signal(AgentSignal::Needs))
     }
 }
 
@@ -147,6 +180,8 @@ mod tests {
         let cases = [
             (ProgramState::Idle, "", Some(Idle)),
             (ProgramState::Working, "", Some(Signal(Working))),
+            (ProgramState::Blocked, "menu", Some(Signal(Needs))),
+            (ProgramState::Working, "menu", Some(Signal(Working))),
             (ProgramState::Blocked, "startup/trust", Some(Signal(Needs))),
             (ProgramState::Blocked, "startup/hooks", Some(Signal(Needs))),
             (ProgramState::Done, "", Some(Signal(Needs))),
@@ -169,6 +204,42 @@ mod tests {
             let event = report(state, id);
             assert_eq!(reader.read(&event), expected, "{event:?}");
         }
+    }
+
+    #[test]
+    fn an_unnamed_child_uses_the_nearest_named_ancestor() {
+        use AgentSignal::{Needs, Working};
+        use StatusAction::Signal;
+
+        let codex = harness_of("codex").unwrap();
+        let mut reader = codex.status_reader("codex").unwrap();
+        let root = report(ProgramState::Working, "");
+        reader.read(&root);
+        let mut child = report(ProgramState::Blocked, "setup/prompt");
+        child.app.clear();
+        assert_eq!(reader.read(&child), Some(Signal(Needs)));
+        child.state = ProgramState::Done;
+        assert_eq!(reader.read(&child), Some(Signal(Working)));
+        let mut parent = report(ProgramState::Working, "setup");
+        parent.app = "other".into();
+        reader.read(&parent);
+        child.state = ProgramState::Blocked;
+        assert_eq!(reader.read(&child), None);
+    }
+
+    #[test]
+    fn a_burst_of_child_updates_retires_the_oldest_waiter() {
+        let codex = harness_of("codex").unwrap();
+        let mut reader = codex.status_reader("codex").unwrap();
+        let blocker = report(ProgramState::Blocked, "startup");
+        reader.read(&blocker);
+        for index in 0..64 {
+            let id = format!("job/{index}");
+            let child = report(ProgramState::Done, &id);
+            reader.read(&child);
+        }
+        let idle = report(ProgramState::Idle, "");
+        assert_eq!(reader.read(&idle), Some(StatusAction::Idle));
     }
 
     #[test]
