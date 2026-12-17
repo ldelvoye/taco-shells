@@ -63,8 +63,9 @@ mod tests {
             (CursorStyle::Bar, CursorShape::Bar),
             (CursorStyle::Underline, CursorShape::Underline),
         ];
+        let mut config = resolve_config(&no_files, true);
+        let palette = palette_for(Appearance::Dark);
         for (style, shape) in styles {
-            let mut config = resolve_config(&no_files, true);
             config.settings.cursor_style = style;
             // Unlike the defaults, and the two switches unlike each other, so a setting sent from the wrong field shows.
             config.settings.scrollback = 4321;
@@ -74,7 +75,7 @@ mod tests {
             let claude_variable = CLAUDE.plugin_variable().unwrap();
             let expected = vec![
                 RuntimeCommand::Scrollback { lines: 4321 },
-                RuntimeCommand::Colors(palette_for(Appearance::Dark).terminal),
+                RuntimeCommand::Colors(palette.terminal.clone()),
                 RuntimeCommand::CursorDefaults {
                     shape,
                     blink: false,
@@ -86,9 +87,9 @@ mod tests {
                 },
             ];
             assert_eq!(commands, expected, "{style:?}");
-            config.settings.agent_activity = false;
-            let disabled = terminal_settings_of(&config);
-            assert!(disabled.contains(&RuntimeCommand::ProgramStatusEnabled(false)));
         }
+        config.settings.agent_activity = false;
+        let disabled = terminal_settings_of(&config);
+        assert!(disabled.contains(&RuntimeCommand::ProgramStatusEnabled(false)));
     }
 }

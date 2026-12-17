@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 
 use taco_ghostty::{Snapshot, Terminal};
 use taco_protocol::{
-    CellSize, CursorShape, ProgramState, ProgramStatus, RuntimeAnswer, RuntimeCommand,
-    RuntimeQuery, RuntimeReport, TerminalColors, TerminalEvent, TerminalId, TerminalRequest,
-    TerminalSize, TerminalStart,
+    CellSize, CursorShape, ProgramStatus, RuntimeAnswer, RuntimeCommand, RuntimeQuery,
+    RuntimeReport, TerminalColors, TerminalEvent, TerminalId, TerminalRequest, TerminalSize,
+    TerminalStart,
 };
 
 use crate::shells::Shells;
@@ -360,6 +360,13 @@ impl<S: Shells> Core<S> {
                 id: id.clone(),
                 at_prompt,
             });
+        } else if at_prompt && screen.reported_status.take().is_some() {
+            // A short program can start and exit between two samples of the shell prompt.
+            let clear = RuntimeReport::ProgramStatus {
+                id: id.clone(),
+                status: ProgramStatus::clear_all(),
+            };
+            self.report(clear);
         }
 
         // A program running in the foreground is not the shell, so its directory is not the terminal's.
@@ -516,15 +523,9 @@ impl<S: Shells> Core<S> {
             }
             if !enabled {
                 screen.reported_status = None;
-                let status = ProgramStatus {
-                    app: String::new(),
-                    record_id: String::new(),
-                    state: ProgramState::Clear,
-                    kind: None,
-                };
                 let clear = RuntimeReport::ProgramStatus {
                     id: id.clone(),
-                    status,
+                    status: ProgramStatus::clear_all(),
                 };
                 self.effects.push(Effect::Report(clear));
             }

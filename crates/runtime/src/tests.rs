@@ -169,6 +169,9 @@ fn program_status_is_passive_and_keeps_each_report_in_order() {
     let start_b = start("b");
     let open = RuntimeCommand::Open(start_b);
     core.handle(Input::Command(open), now);
+    let second = id("b");
+    core.shells_mut().busy.insert(second);
+    output(&mut core, "b", b"program starts", now);
     let active = output(&mut core, "b", working, now);
     let new_reports = reports(&active);
     assert!(
@@ -622,6 +625,30 @@ fn a_directory_is_read_at_the_prompt_at_most_every_200_ms_and_reported_on_a_chan
         changed(&output(&mut core, "a", b"a program printing", later)).is_empty(),
         "a running program is not the shell"
     );
+}
+
+#[test]
+fn a_program_that_ends_between_prompt_checks_still_clears_its_status() {
+    let (mut core, start) = opened(&["a"]);
+    let enable = RuntimeCommand::ProgramStatusEnabled(true);
+    core.handle(Input::Command(enable), start);
+    output(&mut core, "a", b"$ ", start);
+    let terminal = id("a");
+    core.shells_mut().busy.insert(terminal.clone());
+    let working = b"\x1b]7501;state=working:app=example\x07";
+    let during = start + Duration::from_millis(50);
+    output(&mut core, "a", working, during);
+    core.shells_mut().busy.remove(&terminal);
+    let prompt = start + Duration::from_millis(100);
+    output(&mut core, "a", b"$ ", prompt);
+    let due = core.next_deadline().unwrap();
+    let effects = core.tick(due);
+    let observed = reports(&effects);
+    assert!(matches!(
+        observed.as_slice(),
+        [RuntimeReport::ProgramStatus { status, .. }]
+            if status.state == ProgramState::Clear && status.record_id.is_empty()
+    ));
 }
 
 #[test]

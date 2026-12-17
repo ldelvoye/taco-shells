@@ -93,3 +93,19 @@ unsafe fn copy_field(value: sys::GhosttyString) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
     Some(text.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_record_id_is_rejected_instead_of_aliasing_its_prefix() {
+        let bytes = [b'x'; MAX_FIELD_BYTES + 1];
+        let id = sys::GhosttyString {
+            ptr: bytes.as_ptr(),
+            len: bytes.len(),
+        };
+        let copied = unsafe { copy_field(id) };
+        assert_eq!(copied, None);
+    }
+}
