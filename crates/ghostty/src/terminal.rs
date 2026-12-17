@@ -395,7 +395,7 @@ unsafe extern "C" fn on_write_pty(
 ) {
     let effects = unsafe { &mut *(userdata as *mut Effects) };
     let reply = unsafe { std::slice::from_raw_parts(data, len) };
-    // Advertising support makes some programs stop reporting idle through their titles.
+    // Advertising OSC 7501 stops Claude Code from reporting idle in its title after an interrupt.
     if reply.starts_with(b"\x1b]7501;?") {
         return;
     }

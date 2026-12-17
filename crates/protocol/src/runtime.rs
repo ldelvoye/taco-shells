@@ -23,9 +23,21 @@ pub enum ProgramStatusKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramStatus {
     pub app: String,
+    /// Empty for the whole program. Clearing an ID also clears its slash-separated descendants.
     pub record_id: String,
     pub state: ProgramState,
     pub kind: Option<ProgramStatusKind>,
+}
+
+impl ProgramStatus {
+    pub fn clear_all() -> Self {
+        Self {
+            app: String::new(),
+            record_id: String::new(),
+            state: ProgramState::Clear,
+            kind: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
