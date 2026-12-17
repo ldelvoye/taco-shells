@@ -60,6 +60,7 @@ pub static CLAUDE: Harness = Harness {
     name: "Claude",
     session_id_check: is_session_id,
     signal_reader: signal_for,
+    status_reader: None,
     title_reader: Some(title_of),
     resume_line: resume_command,
     fork_line: Some(fork_command),

@@ -1,6 +1,7 @@
 //! What the app knows about each coding agent.
 
 mod claude;
+mod codex;
 mod harness;
 
 pub use claude::CLAUDE;
@@ -11,13 +12,13 @@ pub use claude::{
 };
 pub use harness::{
     AgentTitle, EntryRead, Found, Harness, HarnessSetup, HookFields, LiveSession, LiveSessions,
-    PullRequestSeen, StepContext, Version,
+    PullRequestSeen, StatusAction, StatusReader, StepContext, Version,
 };
 
 /// What ends a text the app cut to fit, in the log and in what it hands an agent.
 pub const CUT_MARK: &str = "… (cut)";
 
-pub static HARNESSES: &[&Harness] = &[&CLAUDE];
+pub static HARNESSES: &[&Harness] = &[&CLAUDE, &codex::CODEX];
 
 /// The agent the menu names when a row has none: "Fork with Claude".
 pub fn default_harness() -> &'static Harness {
