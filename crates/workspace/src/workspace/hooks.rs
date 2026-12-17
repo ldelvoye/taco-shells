@@ -47,6 +47,7 @@ impl Workspace {
                 session_id,
                 signal,
             } => {
+                self.reclaim_row(terminal, &harness, &session_id, now_ms);
                 self.signal(terminal, &harness, &session_id, signal, now_ms);
                 Change::None
             }
@@ -112,6 +113,7 @@ impl Workspace {
             return Change::None;
         };
         if let Some(question) = agent.question_of(event, payload) {
+            self.reclaim_row(terminal, &key.harness, &key.session_id, now_ms);
             apply_question(&mut self.rows, terminal, &key.session_id, question);
         }
         let reads = agent.entries_of(event, payload);
@@ -132,6 +134,25 @@ impl Workspace {
             out.extend(logged);
         }
         change
+    }
+
+    // A suspended session can resume after a different program took its row and exited.
+    fn reclaim_row(
+        &mut self,
+        terminal: &TerminalId,
+        harness: &HarnessId,
+        session_id: &str,
+        now_ms: u64,
+    ) {
+        if self.rows.contains_key(terminal) {
+            return;
+        }
+        let Some(session) = self.sessions.running_in(terminal) else {
+            return;
+        };
+        if session.harness == *harness && session.session_id == session_id {
+            self.signal(terminal, harness, session_id, AgentSignal::Resume, now_ms);
+        }
     }
 
     fn signal(

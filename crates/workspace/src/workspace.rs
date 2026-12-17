@@ -294,7 +294,8 @@ impl Workspace {
                 if !self.holds(&id) {
                     return out;
                 }
-                let on_screen = selected_terminal(self.arrangement.as_ref()) == Some(&id);
+                let arrangement = self.arrangement.as_ref();
+                let on_screen = selected_terminal(arrangement) == Some(&id);
                 match apply_status(&mut self.rows, &id, &status, on_screen, now_ms) {
                     StatusChange::Started => self.read_title(&id, now_ms),
                     StatusChange::Updated => {}
